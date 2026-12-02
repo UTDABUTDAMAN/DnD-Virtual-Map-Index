@@ -141,7 +141,7 @@
         <h1>🗺️ DnD Virtual Map Index</h1>
         <div class="header-right">
             <span class="user-pill">@{{ current_user.username }}</span>
-            <a href="{{ url_for('auth.logout') }}" class="btn btn-danger">Log Out</a>
+            <a href="{{ url_for('logout') }}" class="btn btn-danger">Log Out</a>
         </div>
     </header>
 
@@ -172,7 +172,7 @@
                             (default display name: {{ inv.player_name }})
                         </div>
                     </div>
-                    <form method="POST" action="{{ url_for('main.respond_campaign_invite', membership_id=inv.id) }}" class="inline-form">
+                    <form method="POST" action="{{ url_for('respond_campaign_invite', membership_id=inv.id) }}" class="inline-form">
                         <input type="text" name="player_name" class="form-control" style="width: 170px;" value="{{ inv.player_name }}" placeholder="Your name in campaign">
                         <button type="submit" name="action" value="accept" class="btn btn-green">Accept</button>
                         <button type="submit" name="action" value="decline" class="btn btn-danger">Decline</button>
@@ -188,7 +188,7 @@
                             (default display name: {{ inv.player_name }})
                         </div>
                     </div>
-                    <form method="POST" action="{{ url_for('main.respond_map_invite', membership_id=inv.id) }}" class="inline-form">
+                    <form method="POST" action="{{ url_for('respond_map_invite', membership_id=inv.id) }}" class="inline-form">
                         <input type="text" name="player_name" class="form-control" style="width: 170px;" value="{{ inv.player_name }}" placeholder="Your name on map">
                         <button type="submit" name="action" value="accept" class="btn btn-green">Accept</button>
                         <button type="submit" name="action" value="decline" class="btn btn-danger">Decline</button>
@@ -217,7 +217,7 @@
                                         Playing as: <strong>{{ cm.player_name }}</strong> &bull; {{ cm.campaign.maps|length }} map(s)
                                     </div>
                                     <div style="margin-top: auto; padding-top: 8px;">
-                                        <a href="{{ url_for('main.campaign_detail', campaign_id=cm.campaign.id) }}" class="btn btn-gold">Open Campaign</a>
+                                        <a href="{{ url_for('campaign_detail', campaign_id=cm.campaign.id) }}" class="btn btn-gold">Open Campaign</a>
                                     </div>
                                 </div>
                             {% endfor %}
@@ -231,7 +231,7 @@
 
                 <div class="panel-box">
                     <h3>+ Create New Campaign</h3>
-                    <form method="POST" action="{{ url_for('main.create_campaign') }}">
+                    <form method="POST" action="{{ url_for('create_campaign') }}">
                         <div class="form-group">
                             <label for="camp-name">Campaign Name</label>
                             <input type="text" id="camp-name" name="name" class="form-control" placeholder="e.g. Curse of Strahd" required>
@@ -269,9 +269,9 @@
                                         Display name: <strong>{{ mm.player_name }}</strong> &bull; {{ mm.map.locations|length }} location(s)
                                     </div>
                                     <div style="margin-top: auto; padding-top: 8px; display: flex; flex-direction: column; gap: 8px;">
-                                        <a href="{{ url_for('main.view_map', map_id=mm.map.id) }}" class="btn btn-gold" style="text-align: center;">Open Map</a>
+                                        <a href="{{ url_for('view_map', map_id=mm.map.id) }}" class="btn btn-gold" style="text-align: center;">Open Map</a>
                                         {% if mm.role == 'gamemaster' and gm_campaigns %}
-                                            <form method="POST" action="{{ url_for('main.attach_map', map_id=mm.map.id) }}" class="inline-form">
+                                            <form method="POST" action="{{ url_for('attach_map', map_id=mm.map.id) }}" class="inline-form">
                                                 <select name="campaign_id" class="form-control" style="flex: 1;" required>
                                                     <option value="">Add to campaign...</option>
                                                     {% for camp in gm_campaigns %}
@@ -294,7 +294,7 @@
 
                 <div class="panel-box">
                     <h3>+ Create Standalone Map</h3>
-                    <form method="POST" action="{{ url_for('main.create_standalone_map') }}" enctype="multipart/form-data">
+                    <form method="POST" action="{{ url_for('create_standalone_map') }}" enctype="multipart/form-data">
                         <div class="form-group">
                             <label for="map-name">Map Name</label>
                             <input type="text" id="map-name" name="name" class="form-control" placeholder="e.g. Goblin Hideout" required>

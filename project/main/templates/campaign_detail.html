@@ -114,14 +114,14 @@
 <body>
     <header>
         <div class="header-left">
-            <a href="{{ url_for('main.dashboard') }}" class="btn">&larr; Dashboard</a>
+            <a href="{{ url_for('dashboard') }}" class="btn">&larr; Dashboard</a>
             <h1>🏰 {{ campaign.name }}</h1>
             <span class="role-pill {{ 'gm-pill' if current_role == 'gamemaster' else 'player-pill' }}">
                 {{ '🛡️ Game Master' if current_role == 'gamemaster' else '⚔️ Player' }}
             </span>
         </div>
         <div>
-            <a href="{{ url_for('auth.logout') }}" class="btn">Log Out</a>
+            <a href="{{ url_for('logout') }}" class="btn">Log Out</a>
         </div>
     </header>
 
@@ -156,7 +156,7 @@
                                     <p class="meta">{{ m.description or 'No description.' }}</p>
                                     <p class="meta">{{ m.locations|length }} recorded location(s)</p>
                                     <div style="margin-top: auto; padding-top: 8px;">
-                                        <a href="{{ url_for('main.view_map', map_id=m.id) }}" class="btn btn-gold">Open Map</a>
+                                        <a href="{{ url_for('view_map', map_id=m.id) }}" class="btn btn-gold">Open Map</a>
                                     </div>
                                 </div>
                             {% endfor %}
@@ -169,7 +169,7 @@
                 {% if current_role == 'gamemaster' %}
                 <div class="box">
                     <h3>+ Add New Map to Campaign</h3>
-                    <form method="POST" action="{{ url_for('main.create_campaign_map', campaign_id=campaign.id) }}" enctype="multipart/form-data">
+                    <form method="POST" action="{{ url_for('create_campaign_map', campaign_id=campaign.id) }}" enctype="multipart/form-data">
                         <div class="form-group">
                             <label for="camp-map-name">Map Name</label>
                             <input type="text" id="camp-map-name" name="name" class="form-control" placeholder="e.g. Barovia Valley" required>
@@ -194,7 +194,7 @@
                 <div class="box">
                     <h3>🔗 Attach Existing Standalone Map</h3>
                     <p class="meta" style="margin-bottom: 10px;">Attaching a standalone map adds it to this campaign and merges its active players into the campaign's unique active players list.</p>
-                    <form method="POST" action="{{ url_for('main.attach_map', map_id=attachable_maps[0].id) }}" id="attach-form">
+                    <form method="POST" action="{{ url_for('attach_map', map_id=attachable_maps[0].id) }}" id="attach-form">
                         <input type="hidden" name="campaign_id" value="{{ campaign.id }}">
                         <div class="form-group">
                             <label for="standalone-select">Select Standalone Map</label>
@@ -225,7 +225,7 @@
                                     {{ 'GM' if member.role == 'gamemaster' else 'Player' }}
                                 </span>
                                 {% if current_role == 'gamemaster' and member.user_id != current_user.id %}
-                                    <form method="POST" action="{{ url_for('main.remove_campaign_member', campaign_id=campaign.id, membership_id=member.id) }}">
+                                    <form method="POST" action="{{ url_for('remove_campaign_member', campaign_id=campaign.id, membership_id=member.id) }}">
                                         <button type="submit" class="btn btn-danger">Remove</button>
                                     </form>
                                 {% endif %}
@@ -236,7 +236,7 @@
 
                 <div class="box">
                     <h3>🪪 Your Campaign Name</h3>
-                    <form method="POST" action="{{ url_for('main.update_campaign_player_name', campaign_id=campaign.id) }}">
+                    <form method="POST" action="{{ url_for('update_campaign_player_name', campaign_id=campaign.id) }}">
                         <div class="form-group">
                             <label for="my-player-name">Display / Character Name (non-unique)</label>
                             <input type="text" id="my-player-name" name="player_name" class="form-control" value="{{ my_membership.player_name }}" required>
@@ -248,7 +248,7 @@
                 {% if current_role == 'gamemaster' %}
                 <div class="box">
                     <h3>✉️ Invite Player</h3>
-                    <form method="POST" action="{{ url_for('main.invite_to_campaign', campaign_id=campaign.id) }}">
+                    <form method="POST" action="{{ url_for('invite_to_campaign', campaign_id=campaign.id) }}">
                         <div class="form-group">
                             <label for="invite-id">Username or Email</label>
                             <input type="text" id="invite-id" name="identifier" class="form-control" placeholder="username or player@example.com" required>
@@ -275,7 +275,7 @@
                                     <strong>{{ inv.player_name }}</strong>
                                     <div class="meta">@{{ inv.user.username }} ({{ inv.role }})</div>
                                 </div>
-                                <form method="POST" action="{{ url_for('main.remove_campaign_member', campaign_id=campaign.id, membership_id=inv.id) }}">
+                                <form method="POST" action="{{ url_for('remove_campaign_member', campaign_id=campaign.id, membership_id=inv.id) }}">
                                     <button type="submit" class="btn btn-danger">Cancel</button>
                                 </form>
                             </div>

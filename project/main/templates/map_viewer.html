@@ -205,9 +205,9 @@
     <header>
         <div class="header-left">
             {% if map_obj.campaign %}
-                <a href="{{ url_for('main.campaign_detail', campaign_id=map_obj.campaign.id) }}" class="back-btn">&larr; {{ map_obj.campaign.name }}</a>
+                <a href="{{ url_for('campaign_detail', campaign_id=map_obj.campaign.id) }}" class="back-btn">&larr; {{ map_obj.campaign.name }}</a>
             {% else %}
-                <a href="{{ url_for('main.dashboard') }}" class="back-btn">&larr; Dashboard</a>
+                <a href="{{ url_for('dashboard') }}" class="back-btn">&larr; Dashboard</a>
             {% endif %}
             <h1>{{ map_obj.name }}</h1>
             <span class="role-pill {{ 'gm-pill' if current_role == 'gamemaster' else 'player-pill' }}">
@@ -220,7 +220,7 @@
             <span id="zoom-level" class="zoom-label">100%</span>
             <button id="zoom-in-btn" class="btn">+</button>
             <button id="reset-zoom-btn" class="btn">Fit</button>
-            <a href="{{ url_for('auth.logout') }}" class="btn logout-btn">Log Out</a>
+            <a href="{{ url_for('logout') }}" class="btn logout-btn">Log Out</a>
         </div>
     </header>
 
@@ -288,7 +288,7 @@
                         <div style="font-weight: 600; color: var(--accent-gold); margin-bottom: 10px;">
                             Invite to {{ 'Campaign' if map_obj.campaign else 'Standalone Map' }}
                         </div>
-                        <form method="POST" action="{{ url_for('main.invite_to_campaign', campaign_id=map_obj.campaign.id) if map_obj.campaign else url_for('main.invite_to_map', map_id=map_obj.id) }}">
+                        <form method="POST" action="{{ url_for('invite_to_campaign', campaign_id=map_obj.campaign.id) if map_obj.campaign else url_for('invite_to_map', map_id=map_obj.id) }}">
                             <div style="margin-bottom: 10px;">
                                 <label class="meta" style="display:block; margin-bottom:4px;">Username or Email</label>
                                 <input type="text" name="identifier" class="form-control" placeholder="username or email" required>
@@ -315,7 +315,7 @@
                                         <strong>{{ inv.player_name }}</strong>
                                         <div class="meta">@{{ inv.user.username }} ({{ inv.role }})</div>
                                     </div>
-                                    <form method="POST" action="{{ url_for('main.remove_map_member', map_id=map_obj.id, membership_id=inv.id) }}">
+                                    <form method="POST" action="{{ url_for('remove_map_member', map_id=map_obj.id, membership_id=inv.id) }}">
                                         <button type="submit" class="btn logout-btn" style="padding: 3px 8px; font-size: 0.75rem;">Cancel</button>
                                     </form>
                                 </div>
@@ -327,7 +327,7 @@
                     <div class="location-card">
                         <div style="font-weight: 600; color: var(--accent-gold); margin-bottom: 8px;">Add Map to Existing Campaign</div>
                         <p class="meta" style="margin-bottom: 10px;">Attaching this standalone map merges its active players uniquely into the selected campaign.</p>
-                        <form method="POST" action="{{ url_for('main.attach_map', map_id=map_obj.id) }}">
+                        <form method="POST" action="{{ url_for('attach_map', map_id=map_obj.id) }}">
                             <select name="campaign_id" class="form-control" style="margin-bottom: 10px;" required>
                                 <option value="">Select a campaign...</option>
                                 {% for camp in gm_campaigns %}
@@ -368,7 +368,7 @@
         pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.3.136/pdf.worker.min.mjs';
 
         const mapId = {{ map_obj.id }};
-        const pdfUrl = "{{ url_for('main.get_map_pdf', map_id=map_obj.id) }}";
+        const pdfUrl = "{{ url_for('get_map_pdf', map_id=map_obj.id) }}";
         let locationPattern;
         try {
             locationPattern = new RegExp({{ map_obj.marker_pattern|tojson }}, 'i');

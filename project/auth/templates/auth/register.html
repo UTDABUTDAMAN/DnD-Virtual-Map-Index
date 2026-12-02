@@ -106,9 +106,9 @@
                 {% endif %}
             {% endwith %}
 
-            <form method="POST" action="{{ url_for('auth.register', next=request.args.get('next')) }}">
-                {% if request.args.get('next') %}
-                    <input type="hidden" name="next" value="{{ request.args.get('next') }}">
+            <form method="POST" action="{{ url_for('register_post') }}">
+                {% if next %}
+                    <input type="hidden" name="next" value="{{ next }}">
                 {% endif %}
 
                 <div class="form-group">
@@ -135,7 +135,7 @@
             </form>
 
             <div class="auth-switch">
-                Already have an account? <a href="{{ url_for('auth.login', next=request.args.get('next')) }}">Sign in</a>
+                Already have an account? <a href="{{ url_for('login') }}{% if next %}?next={{ next|urlencode }}{% endif %}">Sign in</a>
             </div>
         </div>
     </div>

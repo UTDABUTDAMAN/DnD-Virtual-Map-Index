@@ -1,119 +1,207 @@
+from typing import Optional
 from urllib.parse import urlparse, urljoin
-from flask import render_template, request, redirect, url_for, session, flash
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
+from fastapi.responses import RedirectResponse
+from fastapi.security import OAuth2PasswordRequestForm
+from pydantic import BaseModel
 from sqlalchemy import select, func, or_
-from project import db
+from sqlalchemy.orm import Session
+
+from project.database import get_db
 from project.main.models import User
-from . import auth_bp
-from .utils import is_authenticated
+from project.templating import templates, flash
+from project.auth.security import create_access_token, set_auth_cookie, clear_auth_cookie
+from project.auth.dependencies import get_optional_user, get_current_user
+
+router = APIRouter()
 
 
-def is_safe_url(target):
-    """Ensure redirect URL points to the same host."""
-    ref_url = urlparse(request.host_url)
-    test_url = urlparse(urljoin(request.host_url, target))
-    return test_url.scheme in ('http', 'https') and ref_url.netloc == test_url.netloc
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
 
 
-@auth_bp.route('/register', methods=['GET', 'POST'])
-def register():
-    if request.method == 'GET' and is_authenticated():
-        return redirect(url_for('main.dashboard'))
+class UserInfoResponse(BaseModel):
+    id: int
+    username: str
+    email: str
 
-    if request.method == 'POST':
-        username = request.form.get('username', '').strip()
-        email = request.form.get('email', '').strip().lower()
-        password = request.form.get('password', '')
-        confirm_password = request.form.get('confirm_password', '')
-        next_page = request.form.get('next') or request.args.get('next')
 
-        if not username or len(username) < 3 or len(username) > 80:
-            flash('Username must be between 3 and 80 characters.', 'error')
-            return render_template('auth/register.html', username=username, email=email)
+def is_safe_url(request: Request, target: Optional[str]) -> bool:
+    """Ensure redirect URL points to the same host and is a safe relative/local path."""
+    if not target:
+        return False
+    base = str(request.base_url)
+    ref_url = urlparse(base)
+    test_url = urlparse(urljoin(base, target))
+    return test_url.scheme in ("http", "https") and ref_url.netloc == test_url.netloc
 
-        if not email or '@' not in email or len(email) > 255:
-            flash('Please provide a valid email address.', 'error')
-            return render_template('auth/register.html', username=username, email=email)
 
-        if not password or len(password) < 6:
-            flash('Password must be at least 6 characters long.', 'error')
-            return render_template('auth/register.html', username=username, email=email)
-
-        if password != confirm_password:
-            flash('Passwords do not match.', 'error')
-            return render_template('auth/register.html', username=username, email=email)
-
-        existing = db.session.execute(
-            select(User).where(
-                or_(
-                    func.lower(User.username) == username.lower(),
-                    func.lower(User.email) == email.lower(),
-                )
+def _lookup_user_by_identifier(db: Session, identifier: str) -> Optional[User]:
+    clean = identifier.strip()
+    if not clean:
+        return None
+    return db.execute(
+        select(User).where(
+            or_(
+                func.lower(User.username) == clean.lower(),
+                func.lower(User.email) == clean.lower(),
             )
-        ).scalar_one_or_none()
-
-        if existing:
-            if existing.username.lower() == username.lower():
-                flash('That username is already taken.', 'error')
-            else:
-                flash('An account with that email already exists.', 'error')
-            return render_template('auth/register.html', username=username, email=email)
-
-        user = User(username=username, email=email)
-        user.set_password(password)
-        db.session.add(user)
-        db.session.commit()
-
-        session.clear()
-        session['user_id'] = user.id
-        flash(f'Account created! Welcome, {user.username}.', 'success')
-
-        if next_page and is_safe_url(next_page):
-            return redirect(next_page)
-        return redirect(url_for('main.dashboard'))
-
-    return render_template('auth/register.html')
+        )
+    ).scalar_one_or_none()
 
 
-@auth_bp.route('/login', methods=['GET', 'POST'])
-def login():
-    if request.method == 'GET' and is_authenticated():
-        return redirect(url_for('main.dashboard'))
+@router.get("/register", name="register")
+def register_page(
+    request: Request,
+    next: Optional[str] = None,
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    if current_user is not None:
+        return RedirectResponse(url=request.url_for("dashboard"), status_code=status.HTTP_303_SEE_OTHER)
+    return templates.TemplateResponse(request, "auth/register.html", {"next": next})
 
-    if request.method == 'POST':
-        identifier = request.form.get('identifier', '').strip()
-        password = request.form.get('password', '')
-        next_page = request.form.get('next') or request.args.get('next')
 
-        if not identifier or not password:
-            flash('Please enter your username/email and password.', 'error')
-            return render_template('auth/login.html', identifier=identifier)
+@router.post("/register", name="register_post")
+def register_submit(
+    request: Request,
+    username: str = Form(""),
+    email: str = Form(""),
+    password: str = Form(""),
+    confirm_password: str = Form(""),
+    next: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+):
+    clean_username = username.strip()
+    clean_email = email.strip().lower()
 
-        user = db.session.execute(
-            select(User).where(
-                or_(
-                    func.lower(User.username) == identifier.lower(),
-                    func.lower(User.email) == identifier.lower(),
-                )
+    def render_error(msg: str):
+        flash(request, msg, "error")
+        return templates.TemplateResponse(
+            request,
+            "auth/register.html",
+            {"username": clean_username, "email": clean_email, "next": next},
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if not clean_username or len(clean_username) < 3 or len(clean_username) > 80:
+        return render_error("Username must be between 3 and 80 characters.")
+
+    if not clean_email or "@" not in clean_email or len(clean_email) > 255:
+        return render_error("Please provide a valid email address.")
+
+    if not password or len(password) < 6:
+        return render_error("Password must be at least 6 characters long.")
+
+    if password != confirm_password:
+        return render_error("Passwords do not match.")
+
+    existing = db.execute(
+        select(User).where(
+            or_(
+                func.lower(User.username) == clean_username.lower(),
+                func.lower(User.email) == clean_email.lower(),
             )
-        ).scalar_one_or_none()
+        )
+    ).scalar_one_or_none()
 
-        if user and user.check_password(password):
-            session.clear()
-            session['user_id'] = user.id
-            flash(f'Welcome back, {user.username}!', 'success')
+    if existing:
+        if existing.username.lower() == clean_username.lower():
+            return render_error("That username is already taken.")
+        return render_error("An account with that email already exists.")
 
-            if next_page and is_safe_url(next_page):
-                return redirect(next_page)
-            return redirect(url_for('main.dashboard'))
+    user = User(username=clean_username, email=clean_email)
+    user.set_password(password)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
 
-        flash('Invalid username/email or password.', 'error')
-        return render_template('auth/login.html', identifier=identifier)
+    token = create_access_token(user.id, user.username)
+    flash(request, f"Account created! Welcome, {user.username}.", "success")
 
-    return render_template('auth/login.html')
+    target = next if is_safe_url(request, next) else str(request.url_for("dashboard"))
+    response = RedirectResponse(url=target, status_code=status.HTTP_303_SEE_OTHER)
+    set_auth_cookie(response, token)
+    return response
 
 
-@auth_bp.route('/logout')
-def logout():
-    session.clear()
-    flash('You have been logged out.', 'info')
-    return redirect(url_for('auth.login'))
+@router.get("/login", name="login")
+def login_page(
+    request: Request,
+    next: Optional[str] = None,
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    if current_user is not None:
+        return RedirectResponse(url=request.url_for("dashboard"), status_code=status.HTTP_303_SEE_OTHER)
+    return templates.TemplateResponse(request, "auth/login.html", {"next": next})
+
+
+@router.post("/login", name="login_post")
+def login_submit(
+    request: Request,
+    identifier: str = Form(""),
+    password: str = Form(""),
+    next: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+):
+    clean_identifier = identifier.strip()
+    if not clean_identifier or not password:
+        flash(request, "Please enter your username/email and password.", "error")
+        return templates.TemplateResponse(
+            request,
+            "auth/login.html",
+            {"identifier": clean_identifier, "next": next},
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    user = _lookup_user_by_identifier(db, clean_identifier)
+    if user and user.check_password(password):
+        token = create_access_token(user.id, user.username)
+        flash(request, f"Welcome back, {user.username}!", "success")
+        target = next if is_safe_url(request, next) else str(request.url_for("dashboard"))
+        response = RedirectResponse(url=target, status_code=status.HTTP_303_SEE_OTHER)
+        set_auth_cookie(response, token)
+        return response
+
+    flash(request, "Invalid username/email or password.", "error")
+    return templates.TemplateResponse(
+        request,
+        "auth/login.html",
+        {"identifier": clean_identifier, "next": next},
+        status_code=status.HTTP_401_UNAUTHORIZED,
+    )
+
+
+@router.get("/logout", name="logout")
+def logout(request: Request):
+    flash(request, "You have been logged out.", "info")
+    response = RedirectResponse(url=request.url_for("login"), status_code=status.HTTP_303_SEE_OTHER)
+    clear_auth_cookie(response)
+    return response
+
+
+@router.post("/auth/token", response_model=TokenResponse, name="oauth2_token")
+def oauth2_token(
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db),
+):
+    """OAuth2 Password Flow token endpoint accepting username or email."""
+    user = _lookup_user_by_identifier(db, form_data.username)
+    if not user or not user.check_password(form_data.password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect username or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    token = create_access_token(user.id, user.username)
+    return TokenResponse(access_token=token, token_type="bearer")
+
+
+@router.get("/auth/me", response_model=UserInfoResponse, name="auth_me")
+def read_users_me(current_user: User = Depends(get_current_user)):
+    """Return the authenticated user's profile (works via OAuth2 Bearer or JWT cookie)."""
+    return UserInfoResponse(
+        id=current_user.id,
+        username=current_user.username,
+        email=current_user.email,
+    )

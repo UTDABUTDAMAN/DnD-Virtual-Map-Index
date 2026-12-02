@@ -3,7 +3,7 @@ from typing import Optional
 from sqlalchemy import String, Text, DateTime, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from werkzeug.security import generate_password_hash, check_password_hash
-from project import db
+from project.database import Base
 
 ROLE_GAMEMASTER = 'gamemaster'
 ROLE_PLAYER = 'player'
@@ -19,7 +19,7 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class User(db.Model):
+class User(Base):
     __tablename__ = 'user'
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -49,7 +49,7 @@ class User(db.Model):
         return f"<User {self.username}>"
 
 
-class Campaign(db.Model):
+class Campaign(Base):
     __tablename__ = 'campaign'
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -69,7 +69,7 @@ class Campaign(db.Model):
         return f"<Campaign {self.name}>"
 
 
-class Map(db.Model):
+class Map(Base):
     __tablename__ = 'map'
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -96,7 +96,7 @@ class Map(db.Model):
         return f"<Map {self.name}>"
 
 
-class Location(db.Model):
+class Location(Base):
     __tablename__ = 'location'
     __table_args__ = (
         UniqueConstraint('map_id', 'location_id', name='uq_location_map_marker'),
@@ -115,7 +115,7 @@ class Location(db.Model):
         return f"<Location {self.name} (map={self.map_id})>"
 
 
-class CampaignMembership(db.Model):
+class CampaignMembership(Base):
     __tablename__ = 'campaign_membership'
     __table_args__ = (
         UniqueConstraint('campaign_id', 'user_id', name='uq_campaign_user'),
@@ -138,7 +138,7 @@ class CampaignMembership(db.Model):
         return f"<CampaignMembership user={self.user_id} campaign={self.campaign_id} role={self.role}>"
 
 
-class MapMembership(db.Model):
+class MapMembership(Base):
     __tablename__ = 'map_membership'
     __table_args__ = (
         UniqueConstraint('map_id', 'user_id', name='uq_map_user'),

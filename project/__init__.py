@@ -1,72 +1,51 @@
 import os
-from flask import Flask
-from flask_sqlalchemy import SQLAlchemy
-from flask_migrate import Migrate
+from urllib.parse import quote
+from fastapi import FastAPI, Request, status
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.sessions import SessionMiddleware
 
-db = SQLAlchemy()
-migrate = Migrate()
-
-
-def load_env_file(env_path):
-    """Simple, zero-dependency .env loader."""
-    if os.path.exists(env_path):
-        with open(env_path, 'r', encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith('#') or '=' not in line:
-                    continue
-                key, val = line.split('=', 1)
-                key = key.strip()
-                val = val.strip().strip("'\"")
-                if key and key not in os.environ:
-                    os.environ[key] = val
+from project.config import settings, BASE_DIR
+from project.auth.dependencies import RequiresLoginException
+from project.auth.routes import router as auth_router
+from project.main.routes import router as main_router
 
 
-def create_app(test_config=None):
-    app = Flask(__name__, instance_relative_config=True)
+def create_app(
+    upload_folder: str | None = None,
+    documents_folder: str | None = None,
+    max_upload_bytes: int | None = None,
+) -> FastAPI:
+    app = FastAPI(
+        title="DnD Virtual Map Index",
+        description="Multi-campaign interactive PDF map manager with JWT Cookie & OAuth2 authentication.",
+    )
 
-    # Configure paths and load environment variables from .env
-    basedir = os.path.abspath(os.path.dirname(__file__))
-    env_file = os.path.join(basedir, "../.env")
-    load_env_file(env_file)
+    app.state.upload_folder = upload_folder or settings.UPLOAD_FOLDER
+    app.state.documents_folder = documents_folder or settings.DOCUMENTS_FOLDER
+    app.state.max_upload_bytes = max_upload_bytes or settings.MAX_UPLOAD_BYTES
 
-    app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or "dev-secret-key"
-    app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///" + os.path.join(basedir, "../instance/local.db")
-    app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-    app.config["UPLOAD_FOLDER"] = os.path.join(app.instance_path, "uploads")
-    app.config["DOCUMENTS_FOLDER"] = os.path.join(basedir, "documents")
-    app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024  # 32 MB PDF limit
+    os.makedirs(app.state.upload_folder, exist_ok=True)
 
-    if test_config:
-        app.config.update(test_config)
+    # Session middleware for lightweight flash messages across redirects
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=settings.SECRET_KEY,
+        session_cookie="dnd_flash_session",
+        same_site="lax",
+    )
 
-    # Initialize extensions (render_as_batch=True required for SQLite schema alterations)
-    db.init_app(app)
-    migrate.init_app(app, db, render_as_batch=True)
+    static_dir = os.path.join(BASE_DIR, "static")
+    if os.path.isdir(static_dir):
+        app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
-    # Ensure instance and upload folders exist
-    os.makedirs(app.instance_path, exist_ok=True)
-    os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
+    @app.exception_handler(RequiresLoginException)
+    async def requires_login_handler(request: Request, exc: RequiresLoginException):
+        next_param = quote(exc.next_url, safe="")
+        login_url = f"{request.url_for('login')}?next={next_param}"
+        return RedirectResponse(url=login_url, status_code=status.HTTP_303_SEE_OTHER)
 
-    # Register Blueprints
-    from project.auth import auth_bp
-    app.register_blueprint(auth_bp)
-
-    from project.main.routes import main_bp
-    app.register_blueprint(main_bp)
-
-    # Global context processor for auth state
-    from project.auth.utils import get_current_user, is_authenticated
-
-    @app.context_processor
-    def inject_auth():
-        return {
-            'current_user': get_current_user(),
-            'is_authenticated': is_authenticated(),
-        }
-
-    # Import models so Alembic detects them automatically
-    with app.app_context():
-        from project.main import models  # noqa: F401
+    app.include_router(auth_router)
+    app.include_router(main_router)
 
     return app
