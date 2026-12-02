@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ campaign.name }} - Campaign</title>
+    <style>
+        :root {
+            --bg-dark: #12151b;
+            --surface-dark: #1e222d;
+            --surface-card: #282d3c;
+            --border-color: #363d50;
+            --accent-gold: #e5a93c;
+            --accent-gold-hover: #ffc252;
+            --text-primary: #f0f2f5;
+            --text-secondary: #9da7b7;
+            --player-green: #42b983;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: var(--bg-dark);
+            color: var(--text-primary);
+            min-height: 100vh;
+        }
+        header {
+            background: var(--surface-dark);
+            border-bottom: 1px solid var(--border-color);
+            padding: 14px 28px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+        }
+        .header-left { display: flex; align-items: center; gap: 14px; }
+        .header-left h1 { font-size: 1.2rem; color: var(--accent-gold); }
+        .btn {
+            background: var(--surface-card);
+            border: 1px solid var(--border-color);
+            color: var(--text-primary);
+            padding: 7px 13px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 0.85rem;
+            font-weight: 500;
+            text-decoration: none;
+            display: inline-block;
+        }
+        .btn:hover { border-color: var(--accent-gold); background: #333a4d; }
+        .btn-gold { background: var(--accent-gold); color: #12151b; border-color: var(--accent-gold); font-weight: 600; }
+        .btn-gold:hover { background: var(--accent-gold-hover); }
+        .btn-danger { border-color: rgba(244, 67, 54, 0.45); color: #ff8a80; padding: 4px 9px; font-size: 0.78rem; }
+        .role-pill {
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 16px;
+            font-size: 0.76rem;
+            font-weight: 600;
+        }
+        .gm-pill { background: rgba(229, 169, 60, 0.15); color: var(--accent-gold); border: 1px solid rgba(229, 169, 60, 0.35); }
+        .player-pill { background: rgba(66, 185, 131, 0.15); color: var(--player-green); border: 1px solid rgba(66, 185, 131, 0.35); }
+        .container { max-width: 1200px; margin: 0 auto; padding: 28px 24px 60px; }
+        .alerts { margin-bottom: 18px; }
+        .alert { padding: 12px 16px; border-radius: 8px; margin-bottom: 10px; font-size: 0.9rem; }
+        .alert-error { background: rgba(244, 67, 54, 0.15); border: 1px solid rgba(244, 67, 54, 0.4); color: #ff6b6b; }
+        .alert-success { background: rgba(76, 175, 80, 0.15); border: 1px solid rgba(76, 175, 80, 0.4); color: #81c784; }
+        .alert-info { background: rgba(33, 150, 243, 0.15); border: 1px solid rgba(33, 150, 243, 0.35); color: #64b5f6; }
+        .layout { display: grid; grid-template-columns: 2fr 1fr; gap: 24px; align-items: start; }
+        @media (max-width: 920px) { .layout { grid-template-columns: 1fr; } }
+        .box {
+            background: var(--surface-dark);
+            border: 1px solid var(--border-color);
+            border-radius: 10px;
+            padding: 20px;
+            margin-bottom: 20px;
+        }
+        .box h2, .box h3 { font-size: 1.05rem; color: var(--accent-gold); margin-bottom: 12px; }
+        .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+        .card {
+            background: var(--surface-card);
+            border: 1px solid var(--border-color);
+            border-radius: 8px;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .card h4 { color: var(--text-primary); font-size: 1rem; }
+        .meta { font-size: 0.8rem; color: var(--text-secondary); }
+        .form-group { margin-bottom: 12px; }
+        label { display: block; font-size: 0.78rem; color: var(--text-secondary); margin-bottom: 4px; font-weight: 600; }
+        .form-control {
+            width: 100%;
+            background: rgba(0, 0, 0, 0.3);
+            border: 1px solid var(--border-color);
+            color: var(--text-primary);
+            padding: 8px 10px;
+            border-radius: 6px;
+            font-size: 0.88rem;
+            font-family: inherit;
+        }
+        .form-control:focus { outline: none; border-color: var(--accent-gold); }
+        .member-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px 0;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+            gap: 8px;
+        }
+        .member-row:last-child { border-bottom: none; }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="header-left">
+            <a href="{{ url_for('main.dashboard') }}" class="btn">&larr; Dashboard</a>
+            <h1>🏰 {{ campaign.name }}</h1>
+            <span class="role-pill {{ 'gm-pill' if current_role == 'gamemaster' else 'player-pill' }}">
+                {{ '🛡️ Game Master' if current_role == 'gamemaster' else '⚔️ Player' }}
+            </span>
+        </div>
+        <div>
+            <a href="{{ url_for('auth.logout') }}" class="btn">Log Out</a>
+        </div>
+    </header>
+
+    <div class="container">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                <div class="alerts">
+                    {% for category, message in messages %}
+                        <div class="alert alert-{{ 'error' if category == 'error' else ('success' if category == 'success' else 'info') }}">
+                            {{ message }}
+                        </div>
+                    {% endfor %}
+                </div>
+            {% endif %}
+        {% endwith %}
+
+        {% if campaign.description %}
+            <div class="box">
+                <p style="color: var(--text-secondary); line-height: 1.5;">{{ campaign.description }}</p>
+            </div>
+        {% endif %}
+
+        <div class="layout">
+            <div>
+                <div class="box">
+                    <h2>🗺️ Campaign Maps ({{ maps|length }})</h2>
+                    {% if maps %}
+                        <div class="cards">
+                            {% for m in maps %}
+                                <div class="card">
+                                    <h4>{{ m.name }}</h4>
+                                    <p class="meta">{{ m.description or 'No description.' }}</p>
+                                    <p class="meta">{{ m.locations|length }} recorded location(s)</p>
+                                    <div style="margin-top: auto; padding-top: 8px;">
+                                        <a href="{{ url_for('main.view_map', map_id=m.id) }}" class="btn btn-gold">Open Map</a>
+                                    </div>
+                                </div>
+                            {% endfor %}
+                        </div>
+                    {% else %}
+                        <p class="meta">No maps in this campaign yet.</p>
+                    {% endif %}
+                </div>
+
+                {% if current_role == 'gamemaster' %}
+                <div class="box">
+                    <h3>+ Add New Map to Campaign</h3>
+                    <form method="POST" action="{{ url_for('main.create_campaign_map', campaign_id=campaign.id) }}" enctype="multipart/form-data">
+                        <div class="form-group">
+                            <label for="camp-map-name">Map Name</label>
+                            <input type="text" id="camp-map-name" name="name" class="form-control" placeholder="e.g. Barovia Valley" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="camp-map-desc">Description</label>
+                            <textarea id="camp-map-desc" name="description" class="form-control" rows="2"></textarea>
+                        </div>
+                        <div class="form-group">
+                            <label for="camp-map-pdf">PDF File</label>
+                            <input type="file" id="camp-map-pdf" name="pdf_file" class="form-control" accept="application/pdf,.pdf" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="camp-map-pattern">Marker Pattern (Regex)</label>
+                            <input type="text" id="camp-map-pattern" name="marker_pattern" class="form-control" value="^V\d+$">
+                        </div>
+                        <button type="submit" class="btn btn-gold">Create Map</button>
+                    </form>
+                </div>
+
+                {% if attachable_maps %}
+                <div class="box">
+                    <h3>🔗 Attach Existing Standalone Map</h3>
+                    <p class="meta" style="margin-bottom: 10px;">Attaching a standalone map adds it to this campaign and merges its active players into the campaign's unique active players list.</p>
+                    <form method="POST" action="{{ url_for('main.attach_map', map_id=attachable_maps[0].id) }}" id="attach-form">
+                        <input type="hidden" name="campaign_id" value="{{ campaign.id }}">
+                        <div class="form-group">
+                            <label for="standalone-select">Select Standalone Map</label>
+                            <select id="standalone-select" class="form-control" onchange="document.getElementById('attach-form').action='/maps/' + this.value + '/attach'">
+                                {% for sm in attachable_maps %}
+                                    <option value="{{ sm.id }}">{{ sm.name }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <button type="submit" class="btn btn-gold">Attach Map & Merge Players</button>
+                    </form>
+                </div>
+                {% endif %}
+                {% endif %}
+            </div>
+
+            <div>
+                <div class="box">
+                    <h3>👥 Active Campaign Roster ({{ active_members|length }})</h3>
+                    {% for member in active_members %}
+                        <div class="member-row">
+                            <div>
+                                <strong>{{ member.player_name }}</strong>
+                                <div class="meta">@{{ member.user.username }}</div>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span class="role-pill {{ 'gm-pill' if member.role == 'gamemaster' else 'player-pill' }}">
+                                    {{ 'GM' if member.role == 'gamemaster' else 'Player' }}
+                                </span>
+                                {% if current_role == 'gamemaster' and member.user_id != current_user.id %}
+                                    <form method="POST" action="{{ url_for('main.remove_campaign_member', campaign_id=campaign.id, membership_id=member.id) }}">
+                                        <button type="submit" class="btn btn-danger">Remove</button>
+                                    </form>
+                                {% endif %}
+                            </div>
+                        </div>
+                    {% endfor %}
+                </div>
+
+                <div class="box">
+                    <h3>🪪 Your Campaign Name</h3>
+                    <form method="POST" action="{{ url_for('main.update_campaign_player_name', campaign_id=campaign.id) }}">
+                        <div class="form-group">
+                            <label for="my-player-name">Display / Character Name (non-unique)</label>
+                            <input type="text" id="my-player-name" name="player_name" class="form-control" value="{{ my_membership.player_name }}" required>
+                        </div>
+                        <button type="submit" class="btn">Update Name</button>
+                    </form>
+                </div>
+
+                {% if current_role == 'gamemaster' %}
+                <div class="box">
+                    <h3>✉️ Invite Player</h3>
+                    <form method="POST" action="{{ url_for('main.invite_to_campaign', campaign_id=campaign.id) }}">
+                        <div class="form-group">
+                            <label for="invite-id">Username or Email</label>
+                            <input type="text" id="invite-id" name="identifier" class="form-control" placeholder="username or player@example.com" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="invite-player-name">Campaign Player Name (optional)</label>
+                            <input type="text" id="invite-player-name" name="player_name" class="form-control" placeholder="Character or alias (need not be unique)">
+                        </div>
+                        <div class="form-group">
+                            <label for="invite-role">Role</label>
+                            <select id="invite-role" name="role" class="form-control">
+                                <option value="player">Player</option>
+                                <option value="gamemaster">Game Master</option>
+                            </select>
+                        </div>
+                        <button type="submit" class="btn btn-gold" style="width: 100%;">Send Invitation</button>
+                    </form>
+
+                    {% if pending_invites %}
+                        <h4 style="font-size: 0.85rem; color: var(--text-secondary); margin-top: 16px; margin-bottom: 8px;">Pending Invitations</h4>
+                        {% for inv in pending_invites %}
+                            <div class="member-row">
+                                <div>
+                                    <strong>{{ inv.player_name }}</strong>
+                                    <div class="meta">@{{ inv.user.username }} ({{ inv.role }})</div>
+                                </div>
+                                <form method="POST" action="{{ url_for('main.remove_campaign_member', campaign_id=campaign.id, membership_id=inv.id) }}">
+                                    <button type="submit" class="btn btn-danger">Cancel</button>
+                                </form>
+                            </div>
+                        {% endfor %}
+                    {% endif %}
+                </div>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</body>
+</html>

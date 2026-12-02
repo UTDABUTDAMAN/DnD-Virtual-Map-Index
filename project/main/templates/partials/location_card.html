@@ -39,7 +39,7 @@
         </div>
 
         <!-- Edit Mode (Hidden by default) -->
-        <form id="edit-location-form" style="display: none; margin-top: 14px;" onsubmit="saveLocation(event, '{{ label }}')">
+        <form id="edit-location-form" style="display: none; margin-top: 14px;" data-label="{{ label }}" onsubmit="saveLocation(event, this.dataset.label)">
             <div class="section-label">Name</div>
             <input type="text" name="name" class="form-control" value="{{ location.name }}" placeholder="Location Name (e.g. Town Hall, Bakery)" required>
 
@@ -75,7 +75,7 @@
         </p>
 
         <!-- New Location Form -->
-        <form id="new-location-form" onsubmit="saveLocation(event, '{{ label }}')">
+        <form id="new-location-form" data-label="{{ label }}" onsubmit="saveLocation(event, this.dataset.label)">
             <div class="section-label">Name</div>
             <input type="text" name="name" class="form-control" value="{{ label }}" placeholder="e.g. Town Hall, Whispering Mill" required>
 

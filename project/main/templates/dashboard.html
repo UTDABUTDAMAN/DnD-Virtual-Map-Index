@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard - DnD Virtual Map Index</title>
+    <style>
+        :root {
+            --bg-dark: #12151b;
+            --surface-dark: #1e222d;
+            --surface-card: #282d3c;
+            --border-color: #363d50;
+            --accent-gold: #e5a93c;
+            --accent-gold-hover: #ffc252;
+            --text-primary: #f0f2f5;
+            --text-secondary: #9da7b7;
+            --player-green: #42b983;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: var(--bg-dark);
+            color: var(--text-primary);
+            min-height: 100vh;
+        }
+        header {
+            background: var(--surface-dark);
+            border-bottom: 1px solid var(--border-color);
+            padding: 14px 28px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        header h1 { font-size: 1.2rem; color: var(--accent-gold); }
+        .header-right { display: flex; align-items: center; gap: 12px; }
+        .user-pill {
+            background: rgba(229, 169, 60, 0.12);
+            border: 1px solid rgba(229, 169, 60, 0.35);
+            color: var(--accent-gold);
+            padding: 5px 12px;
+            border-radius: 20px;
+            font-size: 0.85rem;
+            font-weight: 600;
+        }
+        .btn {
+            background: var(--surface-card);
+            border: 1px solid var(--border-color);
+            color: var(--text-primary);
+            padding: 7px 14px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 0.85rem;
+            font-weight: 500;
+            text-decoration: none;
+            display: inline-block;
+        }
+        .btn:hover { border-color: var(--accent-gold); background: #333a4d; }
+        .btn-gold { background: var(--accent-gold); color: #12151b; border-color: var(--accent-gold); font-weight: 600; }
+        .btn-gold:hover { background: var(--accent-gold-hover); }
+        .btn-green { background: #2e7d32; border-color: #4caf50; color: #fff; }
+        .btn-danger { border-color: rgba(244, 67, 54, 0.45); color: #ff8a80; }
+        .container { max-width: 1200px; margin: 0 auto; padding: 28px 24px 60px; }
+        .alerts { margin-bottom: 20px; }
+        .alert { padding: 12px 16px; border-radius: 8px; margin-bottom: 10px; font-size: 0.9rem; }
+        .alert-error { background: rgba(244, 67, 54, 0.15); border: 1px solid rgba(244, 67, 54, 0.4); color: #ff6b6b; }
+        .alert-success { background: rgba(76, 175, 80, 0.15); border: 1px solid rgba(76, 175, 80, 0.4); color: #81c784; }
+        .alert-info { background: rgba(33, 150, 243, 0.15); border: 1px solid rgba(33, 150, 243, 0.35); color: #64b5f6; }
+        .section { margin-bottom: 36px; }
+        .section-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+        .section-header h2 { font-size: 1.15rem; color: var(--text-primary); }
+        .grid-2 { display: grid; grid-template-columns: 2fr 1fr; gap: 24px; align-items: start; }
+        @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+        .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+        .card {
+            background: var(--surface-dark);
+            border: 1px solid var(--border-color);
+            border-radius: 10px;
+            padding: 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .card h3 { font-size: 1.05rem; color: var(--accent-gold); }
+        .card p { font-size: 0.86rem; color: var(--text-secondary); line-height: 1.4; }
+        .role-pill {
+            display: inline-block;
+            padding: 3px 9px;
+            border-radius: 14px;
+            font-size: 0.74rem;
+            font-weight: 600;
+            width: fit-content;
+        }
+        .gm-pill { background: rgba(229, 169, 60, 0.15); color: var(--accent-gold); border: 1px solid rgba(229, 169, 60, 0.35); }
+        .player-pill { background: rgba(66, 185, 131, 0.15); color: var(--player-green); border: 1px solid rgba(66, 185, 131, 0.35); }
+        .panel-box {
+            background: var(--surface-dark);
+            border: 1px solid var(--border-color);
+            border-radius: 10px;
+            padding: 20px;
+        }
+        .panel-box h3 { font-size: 1rem; color: var(--accent-gold); margin-bottom: 14px; }
+        .form-group { margin-bottom: 12px; }
+        label { display: block; font-size: 0.78rem; color: var(--text-secondary); margin-bottom: 5px; font-weight: 600; }
+        .form-control {
+            width: 100%;
+            background: rgba(0, 0, 0, 0.3);
+            border: 1px solid var(--border-color);
+            color: var(--text-primary);
+            padding: 8px 10px;
+            border-radius: 6px;
+            font-size: 0.88rem;
+            font-family: inherit;
+        }
+        .form-control:focus { outline: none; border-color: var(--accent-gold); }
+        .empty-state {
+            background: var(--surface-dark);
+            border: 1px dashed var(--border-color);
+            border-radius: 10px;
+            padding: 24px;
+            color: var(--text-secondary);
+            font-size: 0.9rem;
+        }
+        .invite-row {
+            background: var(--surface-card);
+            border: 1px solid var(--border-color);
+            border-radius: 8px;
+            padding: 14px 16px;
+            margin-bottom: 10px;
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+        }
+        .inline-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+        .meta { font-size: 0.78rem; color: var(--text-secondary); }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>🗺️ DnD Virtual Map Index</h1>
+        <div class="header-right">
+            <span class="user-pill">@{{ current_user.username }}</span>
+            <a href="{{ url_for('auth.logout') }}" class="btn btn-danger">Log Out</a>
+        </div>
+    </header>
+
+    <div class="container">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                <div class="alerts">
+                    {% for category, message in messages %}
+                        <div class="alert alert-{{ 'error' if category == 'error' else ('success' if category == 'success' else 'info') }}">
+                            {{ message }}
+                        </div>
+                    {% endfor %}
+                </div>
+            {% endif %}
+        {% endwith %}
+
+        {% if pending_campaign_invites or pending_map_invites %}
+        <section class="section">
+            <div class="section-header">
+                <h2>📩 Pending Invitations</h2>
+            </div>
+            {% for inv in pending_campaign_invites %}
+                <div class="invite-row">
+                    <div>
+                        <strong>Campaign: {{ inv.campaign.name }}</strong>
+                        <div class="meta">
+                            Invited as <strong>{{ 'Game Master' if inv.role == 'gamemaster' else 'Player' }}</strong>
+                            (default display name: {{ inv.player_name }})
+                        </div>
+                    </div>
+                    <form method="POST" action="{{ url_for('main.respond_campaign_invite', membership_id=inv.id) }}" class="inline-form">
+                        <input type="text" name="player_name" class="form-control" style="width: 170px;" value="{{ inv.player_name }}" placeholder="Your name in campaign">
+                        <button type="submit" name="action" value="accept" class="btn btn-green">Accept</button>
+                        <button type="submit" name="action" value="decline" class="btn btn-danger">Decline</button>
+                    </form>
+                </div>
+            {% endfor %}
+            {% for inv in pending_map_invites %}
+                <div class="invite-row">
+                    <div>
+                        <strong>Map: {{ inv.map.name }}</strong>
+                        <div class="meta">
+                            Invited as <strong>{{ 'Game Master' if inv.role == 'gamemaster' else 'Player' }}</strong>
+                            (default display name: {{ inv.player_name }})
+                        </div>
+                    </div>
+                    <form method="POST" action="{{ url_for('main.respond_map_invite', membership_id=inv.id) }}" class="inline-form">
+                        <input type="text" name="player_name" class="form-control" style="width: 170px;" value="{{ inv.player_name }}" placeholder="Your name on map">
+                        <button type="submit" name="action" value="accept" class="btn btn-green">Accept</button>
+                        <button type="submit" name="action" value="decline" class="btn btn-danger">Decline</button>
+                    </form>
+                </div>
+            {% endfor %}
+        </section>
+        {% endif %}
+
+        <section class="section">
+            <div class="section-header">
+                <h2>🏰 Your Campaigns</h2>
+            </div>
+            <div class="grid-2">
+                <div>
+                    {% if campaign_memberships %}
+                        <div class="cards">
+                            {% for cm in campaign_memberships %}
+                                <div class="card">
+                                    <span class="role-pill {{ 'gm-pill' if cm.role == 'gamemaster' else 'player-pill' }}">
+                                        {{ '🛡️ Game Master' if cm.role == 'gamemaster' else '⚔️ Player' }}
+                                    </span>
+                                    <h3>{{ cm.campaign.name }}</h3>
+                                    <p>{{ cm.campaign.description or 'No campaign description.' }}</p>
+                                    <div class="meta">
+                                        Playing as: <strong>{{ cm.player_name }}</strong> &bull; {{ cm.campaign.maps|length }} map(s)
+                                    </div>
+                                    <div style="margin-top: auto; padding-top: 8px;">
+                                        <a href="{{ url_for('main.campaign_detail', campaign_id=cm.campaign.id) }}" class="btn btn-gold">Open Campaign</a>
+                                    </div>
+                                </div>
+                            {% endfor %}
+                        </div>
+                    {% else %}
+                        <div class="empty-state">
+                            You are not in any campaigns yet. Create one on the right or accept an invitation!
+                        </div>
+                    {% endif %}
+                </div>
+
+                <div class="panel-box">
+                    <h3>+ Create New Campaign</h3>
+                    <form method="POST" action="{{ url_for('main.create_campaign') }}">
+                        <div class="form-group">
+                            <label for="camp-name">Campaign Name</label>
+                            <input type="text" id="camp-name" name="name" class="form-control" placeholder="e.g. Curse of Strahd" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="camp-desc">Description</label>
+                            <textarea id="camp-desc" name="description" class="form-control" rows="2" placeholder="Optional summary..."></textarea>
+                        </div>
+                        <div class="form-group">
+                            <label for="camp-player-name">Your GM Display Name (optional)</label>
+                            <input type="text" id="camp-player-name" name="player_name" class="form-control" placeholder="{{ current_user.username }}">
+                        </div>
+                        <button type="submit" class="btn btn-gold" style="width: 100%;">Create Campaign</button>
+                    </form>
+                </div>
+            </div>
+        </section>
+
+        <section class="section">
+            <div class="section-header">
+                <h2>🗺️ Standalone Maps</h2>
+            </div>
+            <div class="grid-2">
+                <div>
+                    {% if standalone_memberships %}
+                        <div class="cards">
+                            {% for mm in standalone_memberships %}
+                                <div class="card">
+                                    <span class="role-pill {{ 'gm-pill' if mm.role == 'gamemaster' else 'player-pill' }}">
+                                        {{ '🛡️ Game Master' if mm.role == 'gamemaster' else '⚔️ Player' }}
+                                    </span>
+                                    <h3>{{ mm.map.name }}</h3>
+                                    <p>{{ mm.map.description or 'No map description.' }}</p>
+                                    <div class="meta">
+                                        Display name: <strong>{{ mm.player_name }}</strong> &bull; {{ mm.map.locations|length }} location(s)
+                                    </div>
+                                    <div style="margin-top: auto; padding-top: 8px; display: flex; flex-direction: column; gap: 8px;">
+                                        <a href="{{ url_for('main.view_map', map_id=mm.map.id) }}" class="btn btn-gold" style="text-align: center;">Open Map</a>
+                                        {% if mm.role == 'gamemaster' and gm_campaigns %}
+                                            <form method="POST" action="{{ url_for('main.attach_map', map_id=mm.map.id) }}" class="inline-form">
+                                                <select name="campaign_id" class="form-control" style="flex: 1;" required>
+                                                    <option value="">Add to campaign...</option>
+                                                    {% for camp in gm_campaigns %}
+                                                        <option value="{{ camp.id }}">{{ camp.name }}</option>
+                                                    {% endfor %}
+                                                </select>
+                                                <button type="submit" class="btn">Attach</button>
+                                            </form>
+                                        {% endif %}
+                                    </div>
+                                </div>
+                            {% endfor %}
+                        </div>
+                    {% else %}
+                        <div class="empty-state">
+                            No standalone maps yet. Create a standalone map on the right, and attach it to a campaign anytime!
+                        </div>
+                    {% endif %}
+                </div>
+
+                <div class="panel-box">
+                    <h3>+ Create Standalone Map</h3>
+                    <form method="POST" action="{{ url_for('main.create_standalone_map') }}" enctype="multipart/form-data">
+                        <div class="form-group">
+                            <label for="map-name">Map Name</label>
+                            <input type="text" id="map-name" name="name" class="form-control" placeholder="e.g. Goblin Hideout" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="map-desc">Description</label>
+                            <textarea id="map-desc" name="description" class="form-control" rows="2" placeholder="Optional notes..."></textarea>
+                        </div>
+                        <div class="form-group">
+                            <label for="map-pdf">PDF Map File</label>
+                            <input type="file" id="map-pdf" name="pdf_file" class="form-control" accept="application/pdf,.pdf" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="map-pattern">Marker Pattern (Regex)</label>
+                            <input type="text" id="map-pattern" name="marker_pattern" class="form-control" value="^V\d+$">
+                        </div>
+                        <button type="submit" class="btn btn-gold" style="width: 100%;">Create Standalone Map</button>
+                    </form>
+                </div>
+            </div>
+        </section>
+    </div>
+</body>
+</html>

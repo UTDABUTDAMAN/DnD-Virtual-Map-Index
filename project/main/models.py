@@ -1,17 +1,161 @@
+from datetime import datetime, timezone
 from typing import Optional
-from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy import String
+from sqlalchemy import String, Text, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from werkzeug.security import generate_password_hash, check_password_hash
 from project import db
+
+ROLE_GAMEMASTER = 'gamemaster'
+ROLE_PLAYER = 'player'
+VALID_ROLES = (ROLE_GAMEMASTER, ROLE_PLAYER)
+
+STATUS_INVITED = 'invited'
+STATUS_ACTIVE = 'active'
+STATUS_DECLINED = 'declined'
+VALID_STATUSES = (STATUS_INVITED, STATUS_ACTIVE, STATUS_DECLINED)
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class User(db.Model):
+    __tablename__ = 'user'
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, index=True)
+    email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    campaign_memberships: Mapped[list['CampaignMembership']] = relationship(
+        back_populates='user',
+        foreign_keys='CampaignMembership.user_id',
+        cascade='all, delete-orphan',
+    )
+    map_memberships: Mapped[list['MapMembership']] = relationship(
+        back_populates='user',
+        foreign_keys='MapMembership.user_id',
+        cascade='all, delete-orphan',
+    )
+
+    def set_password(self, password: str) -> None:
+        self.password_hash = generate_password_hash(password)
+
+    def check_password(self, password: str) -> bool:
+        return check_password_hash(self.password_hash, password)
+
+    def __repr__(self) -> str:
+        return f"<User {self.username}>"
+
+
+class Campaign(db.Model):
+    __tablename__ = 'campaign'
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text)
+    created_by_id: Mapped[int] = mapped_column(ForeignKey('user.id'), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    created_by: Mapped['User'] = relationship(foreign_keys=[created_by_id])
+    maps: Mapped[list['Map']] = relationship(back_populates='campaign')
+    memberships: Mapped[list['CampaignMembership']] = relationship(
+        back_populates='campaign',
+        cascade='all, delete-orphan',
+    )
+
+    def __repr__(self) -> str:
+        return f"<Campaign {self.name}>"
+
+
+class Map(db.Model):
+    __tablename__ = 'map'
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    campaign_id: Mapped[Optional[int]] = mapped_column(ForeignKey('campaign.id'), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text)
+    pdf_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    marker_pattern: Mapped[str] = mapped_column(String(100), nullable=False, default=r'^V\d+$')
+    created_by_id: Mapped[int] = mapped_column(ForeignKey('user.id'), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    campaign: Mapped[Optional['Campaign']] = relationship(back_populates='maps')
+    created_by: Mapped['User'] = relationship(foreign_keys=[created_by_id])
+    locations: Mapped[list['Location']] = relationship(
+        back_populates='map',
+        cascade='all, delete-orphan',
+    )
+    memberships: Mapped[list['MapMembership']] = relationship(
+        back_populates='map',
+        cascade='all, delete-orphan',
+    )
+
+    def __repr__(self) -> str:
+        return f"<Map {self.name}>"
+
 
 class Location(db.Model):
     __tablename__ = 'location'
-    
-    # SQLAlchemy 2.0 Typed Mappings
+    __table_args__ = (
+        UniqueConstraint('map_id', 'location_id', name='uq_location_map_marker'),
+    )
+
     id: Mapped[int] = mapped_column(primary_key=True)
-    location_id: Mapped[int] = mapped_column(unique=True, nullable=False)
+    map_id: Mapped[int] = mapped_column(ForeignKey('map.id'), nullable=False, index=True)
+    location_id: Mapped[int] = mapped_column(nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(String(1000))
     notes: Mapped[Optional[str]] = mapped_column(String(1000))
 
+    map: Mapped['Map'] = relationship(back_populates='locations')
+
     def __repr__(self) -> str:
-        return f"<Location {self.name}>"
+        return f"<Location {self.name} (map={self.map_id})>"
+
+
+class CampaignMembership(db.Model):
+    __tablename__ = 'campaign_membership'
+    __table_args__ = (
+        UniqueConstraint('campaign_id', 'user_id', name='uq_campaign_user'),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey('campaign.id'), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('user.id'), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default=ROLE_PLAYER)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default=STATUS_ACTIVE)
+    player_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    invited_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey('user.id'), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    campaign: Mapped['Campaign'] = relationship(back_populates='memberships')
+    user: Mapped['User'] = relationship(back_populates='campaign_memberships', foreign_keys=[user_id])
+    invited_by: Mapped[Optional['User']] = relationship(foreign_keys=[invited_by_id])
+
+    def __repr__(self) -> str:
+        return f"<CampaignMembership user={self.user_id} campaign={self.campaign_id} role={self.role}>"
+
+
+class MapMembership(db.Model):
+    __tablename__ = 'map_membership'
+    __table_args__ = (
+        UniqueConstraint('map_id', 'user_id', name='uq_map_user'),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    map_id: Mapped[int] = mapped_column(ForeignKey('map.id'), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('user.id'), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default=ROLE_PLAYER)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default=STATUS_ACTIVE)
+    player_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    invited_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey('user.id'), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    map: Mapped['Map'] = relationship(back_populates='memberships')
+    user: Mapped['User'] = relationship(back_populates='map_memberships', foreign_keys=[user_id])
+    invited_by: Mapped[Optional['User']] = relationship(foreign_keys=[invited_by_id])
+
+    def __repr__(self) -> str:
+        return f"<MapMembership user={self.user_id} map={self.map_id} role={self.role}>"

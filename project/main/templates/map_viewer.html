@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ map_obj.name }} - DnD Virtual Map Index</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.3.136/pdf_viewer.min.css">
+    <style>
+        :root {
+            --bg-dark: #12151b;
+            --surface-dark: #1e222d;
+            --surface-card: #282d3c;
+            --border-color: #363d50;
+            --accent-gold: #e5a93c;
+            --accent-gold-hover: #ffc252;
+            --text-primary: #f0f2f5;
+            --text-secondary: #9da7b7;
+            --panel-width: 390px;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: var(--bg-dark);
+            color: var(--text-primary);
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        header {
+            background-color: var(--surface-dark);
+            border-bottom: 1px solid var(--border-color);
+            padding: 10px 20px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            z-index: 10;
+            flex-shrink: 0;
+            gap: 12px;
+        }
+        .header-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+        .back-btn {
+            background: transparent;
+            border: 1px solid var(--border-color);
+            color: var(--text-secondary);
+            padding: 6px 12px;
+            border-radius: 6px;
+            text-decoration: none;
+            font-size: 0.85rem;
+            white-space: nowrap;
+        }
+        .back-btn:hover { color: var(--text-primary); border-color: var(--accent-gold); }
+        h1 {
+            font-size: 1.08rem;
+            font-weight: 600;
+            color: var(--accent-gold);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .toolbar { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+        .btn {
+            background: var(--surface-card);
+            border: 1px solid var(--border-color);
+            color: var(--text-primary);
+            padding: 6px 11px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 0.84rem;
+            font-weight: 500;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .btn:hover { background: #333a4d; border-color: var(--accent-gold); }
+        .btn-gold { background: var(--accent-gold); color: #12151b; border-color: var(--accent-gold); font-weight: 600; }
+        .btn-gold:hover { background: var(--accent-gold-hover); }
+        .zoom-label { font-size: 0.85rem; color: var(--text-secondary); min-width: 50px; text-align: center; font-family: monospace; }
+        .role-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 10px;
+            border-radius: 20px;
+            font-size: 0.76rem;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+        .gm-pill { background: rgba(229, 169, 60, 0.15); color: var(--accent-gold); border: 1px solid rgba(229, 169, 60, 0.4); }
+        .player-pill { background: rgba(66, 185, 131, 0.15); color: #42b983; border: 1px solid rgba(66, 185, 131, 0.4); }
+        .logout-btn { border-color: rgba(244, 67, 54, 0.4) !important; color: #ff8a80 !important; }
+        .workspace { display: flex; flex: 1; height: calc(100vh - 54px); position: relative; overflow: hidden; }
+        .map-viewport {
+            flex: 1;
+            overflow: auto;
+            position: relative;
+            background-color: #0b0d11;
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+            padding: 30px;
+        }
+        #pdf-container { position: relative; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.7); border-radius: 4px; background: #fff; }
+        #pdf-canvas { display: block; border-radius: 4px; }
+        .textLayer {
+            position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+            overflow: clip; opacity: 1; line-height: 1; transform-origin: 0 0; z-index: 2;
+        }
+        .textLayer span.interactive-marker {
+            cursor: pointer !important;
+            pointer-events: auto !important;
+            border-radius: 4px;
+            background-color: rgba(229, 169, 60, 0.22);
+            outline: 1.5px dashed rgba(229, 169, 60, 0.85);
+            box-sizing: border-box;
+            transition: all 0.15s ease-in-out;
+        }
+        .textLayer span.interactive-marker:hover {
+            background-color: rgba(255, 215, 0, 0.55);
+            outline: 2px solid #ffb300;
+            box-shadow: 0 0 12px rgba(255, 179, 0, 0.95);
+            transform: scale(1.15);
+            z-index: 100;
+        }
+        .textLayer span.interactive-marker.selected {
+            background-color: rgba(66, 185, 131, 0.55) !important;
+            outline: 2px solid #42b983 !important;
+            box-shadow: 0 0 14px rgba(66, 185, 131, 0.9) !important;
+            z-index: 101;
+        }
+        .hide-halos .textLayer span.interactive-marker:not(:hover):not(.selected) { background-color: transparent; outline: none; }
+        .info-panel {
+            width: var(--panel-width);
+            background: var(--surface-dark);
+            border-left: 1px solid var(--border-color);
+            display: flex;
+            flex-direction: column;
+            flex-shrink: 0;
+            z-index: 5;
+        }
+        .panel-tabs {
+            display: flex;
+            border-bottom: 1px solid var(--border-color);
+            background: rgba(0, 0, 0, 0.2);
+        }
+        .tab-btn {
+            flex: 1;
+            background: transparent;
+            border: none;
+            color: var(--text-secondary);
+            padding: 12px 10px;
+            font-size: 0.86rem;
+            font-weight: 600;
+            cursor: pointer;
+            border-bottom: 2px solid transparent;
+        }
+        .tab-btn.active { color: var(--accent-gold); border-bottom-color: var(--accent-gold); background: rgba(229, 169, 60, 0.06); }
+        .panel-body { padding: 18px; overflow-y: auto; flex: 1; }
+        .placeholder-state { text-align: center; color: var(--text-secondary); margin-top: 50px; font-size: 0.92rem; line-height: 1.6; }
+        .placeholder-icon { font-size: 2.2rem; margin-bottom: 10px; display: block; }
+        .location-card { background: var(--surface-card); border: 1px solid var(--border-color); border-radius: 8px; padding: 16px; margin-bottom: 14px; }
+        .badge {
+            display: inline-block;
+            background: rgba(66, 185, 131, 0.15);
+            color: #42b983;
+            border: 1px solid rgba(66, 185, 131, 0.3);
+            border-radius: 4px;
+            padding: 3px 8px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            margin-bottom: 12px;
+        }
+        .location-title { font-size: 1.25rem; font-weight: 700; color: var(--text-primary); margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
+        .section-label { font-size: 0.75rem; text-transform: uppercase; color: var(--accent-gold); letter-spacing: 0.5px; margin-top: 14px; margin-bottom: 4px; font-weight: 600; }
+        .section-content {
+            font-size: 0.9rem; color: var(--text-primary); background: rgba(0, 0, 0, 0.2);
+            padding: 10px 12px; border-radius: 6px; line-height: 1.5; border: 1px solid rgba(255, 255, 255, 0.05);
+        }
+        .form-control {
+            width: 100%; background: rgba(0, 0, 0, 0.3); border: 1px solid var(--border-color);
+            color: var(--text-primary); padding: 8px 10px; border-radius: 6px; font-family: inherit; font-size: 0.86rem;
+        }
+        .form-control:focus { outline: none; border-color: var(--accent-gold); }
+        .member-row {
+            display: flex; justify-content: space-between; align-items: center;
+            padding: 8px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.06); gap: 8px;
+        }
+        .member-row:last-child { border-bottom: none; }
+        .meta { font-size: 0.78rem; color: var(--text-secondary); }
+        .alert { padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; font-size: 0.84rem; }
+        .alert-error { background: rgba(244, 67, 54, 0.15); border: 1px solid rgba(244, 67, 54, 0.4); color: #ff6b6b; }
+        .alert-success { background: rgba(76, 175, 80, 0.15); border: 1px solid rgba(76, 175, 80, 0.4); color: #81c784; }
+        .alert-info { background: rgba(33, 150, 243, 0.15); border: 1px solid rgba(33, 150, 243, 0.35); color: #64b5f6; }
+        .loading-indicator {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            color: var(--accent-gold); font-size: 1.05rem; display: flex; flex-direction: column; align-items: center; gap: 12px; z-index: 20;
+        }
+        .spinner { width: 34px; height: 34px; border: 3px solid rgba(229, 169, 60, 0.2); border-top-color: var(--accent-gold); border-radius: 50%; animation: spin 0.8s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="header-left">
+            {% if map_obj.campaign %}
+                <a href="{{ url_for('main.campaign_detail', campaign_id=map_obj.campaign.id) }}" class="back-btn">&larr; {{ map_obj.campaign.name }}</a>
+            {% else %}
+                <a href="{{ url_for('main.dashboard') }}" class="back-btn">&larr; Dashboard</a>
+            {% endif %}
+            <h1>{{ map_obj.name }}</h1>
+            <span class="role-pill {{ 'gm-pill' if current_role == 'gamemaster' else 'player-pill' }}">
+                {{ '🛡️ Game Master' if current_role == 'gamemaster' else '⚔️ Player' }} ({{ player_name }})
+            </span>
+        </div>
+        <div class="toolbar">
+            <button id="toggle-halos-btn" class="btn">Halos: ON</button>
+            <button id="zoom-out-btn" class="btn">&minus;</button>
+            <span id="zoom-level" class="zoom-label">100%</span>
+            <button id="zoom-in-btn" class="btn">+</button>
+            <button id="reset-zoom-btn" class="btn">Fit</button>
+            <a href="{{ url_for('auth.logout') }}" class="btn logout-btn">Log Out</a>
+        </div>
+    </header>
+
+    <div class="workspace">
+        <div class="map-viewport" id="map-viewport">
+            <div id="loading" class="loading-indicator">
+                <div class="spinner"></div>
+                <span>Rendering Map with PDF.js...</span>
+            </div>
+            <div id="pdf-container" style="display: none;">
+                <canvas id="pdf-canvas"></canvas>
+                <div id="text-layer" class="textLayer"></div>
+            </div>
+        </div>
+
+        <aside class="info-panel">
+            <div class="panel-tabs">
+                <button type="button" class="tab-btn active" id="tab-location-btn" onclick="switchTab('location')">📍 Location</button>
+                <button type="button" class="tab-btn" id="tab-players-btn" onclick="switchTab('players')">👥 Active Players ({{ active_members|length }})</button>
+            </div>
+
+            <div class="panel-body" id="tab-location">
+                <div id="panel-content">
+                    <div class="placeholder-state">
+                        <span class="placeholder-icon">🗺️</span>
+                        <p><strong>{{ map_obj.name }}</strong></p>
+                        <p>{{ locations_count }} recorded location(s) so far.</p>
+                        <p style="margin-top: 8px;">Click any marker or text on the PDF map to view or record its location details.</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="panel-body" id="tab-players" style="display: none;">
+                {% with messages = get_flashed_messages(with_categories=true) %}
+                    {% if messages %}
+                        {% for category, message in messages %}
+                            <div class="alert alert-{{ 'error' if category == 'error' else ('success' if category == 'success' else 'info') }}">
+                                {{ message }}
+                            </div>
+                        {% endfor %}
+                    {% endif %}
+                {% endwith %}
+
+                <div class="location-card">
+                    <div style="font-weight: 600; color: var(--accent-gold); margin-bottom: 10px;">Active Roster ({{ active_members|length }})</div>
+                    {% if active_members %}
+                        {% for member in active_members %}
+                            <div class="member-row">
+                                <div>
+                                    <strong>{{ member.player_name }}</strong>
+                                    <div class="meta">@{{ member.user.username }} &bull; {{ member.source }}</div>
+                                </div>
+                                <span class="role-pill {{ 'gm-pill' if member.role == 'gamemaster' else 'player-pill' }}">
+                                    {{ 'GM' if member.role == 'gamemaster' else 'Player' }}
+                                </span>
+                            </div>
+                        {% endfor %}
+                    {% else %}
+                        <p class="meta">No active members yet.</p>
+                    {% endif %}
+                </div>
+
+                {% if current_role == 'gamemaster' %}
+                    <div class="location-card">
+                        <div style="font-weight: 600; color: var(--accent-gold); margin-bottom: 10px;">
+                            Invite to {{ 'Campaign' if map_obj.campaign else 'Standalone Map' }}
+                        </div>
+                        <form method="POST" action="{{ url_for('main.invite_to_campaign', campaign_id=map_obj.campaign.id) if map_obj.campaign else url_for('main.invite_to_map', map_id=map_obj.id) }}">
+                            <div style="margin-bottom: 10px;">
+                                <label class="meta" style="display:block; margin-bottom:4px;">Username or Email</label>
+                                <input type="text" name="identifier" class="form-control" placeholder="username or email" required>
+                            </div>
+                            <div style="margin-bottom: 10px;">
+                                <label class="meta" style="display:block; margin-bottom:4px;">Display Name (optional)</label>
+                                <input type="text" name="player_name" class="form-control" placeholder="Character / Alias">
+                            </div>
+                            <div style="margin-bottom: 12px;">
+                                <label class="meta" style="display:block; margin-bottom:4px;">Role</label>
+                                <select name="role" class="form-control">
+                                    <option value="player">Player</option>
+                                    <option value="gamemaster">Game Master</option>
+                                </select>
+                            </div>
+                            <button type="submit" class="btn btn-gold" style="width: 100%;">Send Invite</button>
+                        </form>
+
+                        {% if pending_map_invites %}
+                            <div class="section-label" style="margin-top: 16px;">Pending Map Invites</div>
+                            {% for inv in pending_map_invites %}
+                                <div class="member-row">
+                                    <div>
+                                        <strong>{{ inv.player_name }}</strong>
+                                        <div class="meta">@{{ inv.user.username }} ({{ inv.role }})</div>
+                                    </div>
+                                    <form method="POST" action="{{ url_for('main.remove_map_member', map_id=map_obj.id, membership_id=inv.id) }}">
+                                        <button type="submit" class="btn logout-btn" style="padding: 3px 8px; font-size: 0.75rem;">Cancel</button>
+                                    </form>
+                                </div>
+                            {% endfor %}
+                        {% endif %}
+                    </div>
+
+                    {% if not map_obj.campaign and gm_campaigns %}
+                    <div class="location-card">
+                        <div style="font-weight: 600; color: var(--accent-gold); margin-bottom: 8px;">Add Map to Existing Campaign</div>
+                        <p class="meta" style="margin-bottom: 10px;">Attaching this standalone map merges its active players uniquely into the selected campaign.</p>
+                        <form method="POST" action="{{ url_for('main.attach_map', map_id=map_obj.id) }}">
+                            <select name="campaign_id" class="form-control" style="margin-bottom: 10px;" required>
+                                <option value="">Select a campaign...</option>
+                                {% for camp in gm_campaigns %}
+                                    <option value="{{ camp.id }}">{{ camp.name }}</option>
+                                {% endfor %}
+                            </select>
+                            <button type="submit" class="btn btn-gold" style="width: 100%;">Attach to Campaign</button>
+                        </form>
+                    </div>
+                    {% endif %}
+                {% endif %}
+            </div>
+        </aside>
+    </div>
+
+    <script>
+        window.switchTab = function(tab) {
+            const locBody = document.getElementById('tab-location');
+            const playersBody = document.getElementById('tab-players');
+            const locBtn = document.getElementById('tab-location-btn');
+            const playersBtn = document.getElementById('tab-players-btn');
+            if (tab === 'players') {
+                locBody.style.display = 'none';
+                playersBody.style.display = 'block';
+                locBtn.classList.remove('active');
+                playersBtn.classList.add('active');
+            } else {
+                locBody.style.display = 'block';
+                playersBody.style.display = 'none';
+                locBtn.classList.add('active');
+                playersBtn.classList.remove('active');
+            }
+        };
+    </script>
+
+    <script type="module">
+        import * as pdfjsLib from 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.3.136/pdf.min.mjs';
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.3.136/pdf.worker.min.mjs';
+
+        const mapId = {{ map_obj.id }};
+        const pdfUrl = "{{ url_for('main.get_map_pdf', map_id=map_obj.id) }}";
+        let locationPattern;
+        try {
+            locationPattern = new RegExp({{ map_obj.marker_pattern|tojson }}, 'i');
+        } catch (e) {
+            locationPattern = /^V\d+$/i;
+        }
+
+        let pdfDoc = null;
+        let pdfPage = null;
+        let currentScale = 1.4;
+        let isRendering = false;
+        let selectedMarkerText = null;
+
+        const viewportContainer = document.getElementById('map-viewport');
+        const pdfContainer = document.getElementById('pdf-container');
+        const canvas = document.getElementById('pdf-canvas');
+        const ctx = canvas.getContext('2d');
+        const textLayerDiv = document.getElementById('text-layer');
+        const loadingIndicator = document.getElementById('loading');
+        const zoomLevelLabel = document.getElementById('zoom-level');
+        const panelContent = document.getElementById('panel-content');
+        const toggleHalosBtn = document.getElementById('toggle-halos-btn');
+        let showHalos = true;
+
+        async function loadPdf() {
+            try {
+                const loadingTask = pdfjsLib.getDocument(pdfUrl);
+                pdfDoc = await loadingTask.promise;
+                pdfPage = await pdfDoc.getPage(1);
+                await renderPage(currentScale);
+                loadingIndicator.style.display = 'none';
+                pdfContainer.style.display = 'block';
+            } catch (err) {
+                console.error("Error loading PDF:", err);
+                loadingIndicator.innerHTML = `<span style="color: #ff6b6b;">Failed to load PDF file: ${err.message}</span>`;
+            }
+        }
+
+        async function renderPage(scale) {
+            if (isRendering || !pdfPage) return;
+            isRendering = true;
+            zoomLevelLabel.textContent = `${Math.round(scale * 100 / 1.4)}%`;
+
+            const viewport = pdfPage.getViewport({ scale });
+            const outputScale = window.devicePixelRatio || 1;
+            canvas.width = Math.floor(viewport.width * outputScale);
+            canvas.height = Math.floor(viewport.height * outputScale);
+            canvas.style.width = `${Math.floor(viewport.width)}px`;
+            canvas.style.height = `${Math.floor(viewport.height)}px`;
+            pdfContainer.style.width = `${Math.floor(viewport.width)}px`;
+            pdfContainer.style.height = `${Math.floor(viewport.height)}px`;
+
+            const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : null;
+            await pdfPage.render({ canvasContext: ctx, transform, viewport }).promise;
+
+            textLayerDiv.innerHTML = '';
+            textLayerDiv.style.width = `${Math.floor(viewport.width)}px`;
+            textLayerDiv.style.height = `${Math.floor(viewport.height)}px`;
+            textLayerDiv.style.setProperty('--scale-factor', viewport.scale);
+
+            const textContentSource = await pdfPage.getTextContent();
+            const textLayer = new pdfjsLib.TextLayer({ textContentSource, container: textLayerDiv, viewport });
+            await textLayer.render();
+
+            enhanceTextMarkers();
+            isRendering = false;
+        }
+
+        function enhanceTextMarkers() {
+            const spans = textLayerDiv.querySelectorAll('span');
+            spans.forEach(span => {
+                const text = span.textContent.trim();
+                if (locationPattern.test(text) || text.length > 0) {
+                    span.classList.add('interactive-marker');
+                    span.setAttribute('title', `Click to inspect: ${text}`);
+                    if (selectedMarkerText && text.toUpperCase() === selectedMarkerText.toUpperCase()) {
+                        span.classList.add('selected');
+                    }
+                }
+            });
+        }
+
+        textLayerDiv.addEventListener('click', (event) => {
+            const span = event.target.closest('span');
+            if (!span) return;
+            const text = span.textContent.trim();
+            if (!text) return;
+
+            selectedMarkerText = text;
+            textLayerDiv.querySelectorAll('span.selected').forEach(el => el.classList.remove('selected'));
+            span.classList.add('selected');
+            window.switchTab('location');
+            displayLocationDetails(text);
+        });
+
+        async function displayLocationDetails(locationName) {
+            panelContent.innerHTML = `<div style="text-align: center; padding: 40px 10px; color: var(--accent-gold);"><div class="spinner" style="margin: 0 auto 12px auto;"></div><p style="font-size: 0.9rem;">Loading <strong>${locationName}</strong>...</p></div>`;
+            try {
+                const response = await fetch(`/maps/${mapId}/locations/${encodeURIComponent(locationName)}`);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                panelContent.innerHTML = await response.text();
+                attachCardListeners();
+            } catch (err) {
+                panelContent.innerHTML = `<div class="location-card"><span class="badge" style="color:#ff6b6b;">Error</span><p>${err.message}</p></div>`;
+            }
+        }
+
+        function attachCardListeners() {
+            const toggleEditBtn = document.getElementById('toggle-edit-btn');
+            const cancelEditBtn = document.getElementById('cancel-edit-btn');
+            const viewMode = document.getElementById('view-mode');
+            const editForm = document.getElementById('edit-location-form');
+
+            if (toggleEditBtn && editForm && viewMode) {
+                toggleEditBtn.addEventListener('click', () => {
+                    const isEditing = editForm.style.display !== 'none';
+                    editForm.style.display = isEditing ? 'none' : 'block';
+                    viewMode.style.display = isEditing ? 'block' : 'none';
+                    toggleEditBtn.textContent = isEditing ? 'Edit' : 'Cancel';
+                });
+            }
+            if (cancelEditBtn && editForm && viewMode && toggleEditBtn) {
+                cancelEditBtn.addEventListener('click', () => {
+                    editForm.style.display = 'none';
+                    viewMode.style.display = 'block';
+                    toggleEditBtn.textContent = 'Edit';
+                });
+            }
+        }
+
+        window.saveLocation = async function(event, locationName) {
+            event.preventDefault();
+            const formData = new FormData(event.target);
+            try {
+                const response = await fetch(`/maps/${mapId}/locations/${encodeURIComponent(locationName)}/save`, {
+                    method: 'POST',
+                    body: formData
+                });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                panelContent.innerHTML = await response.text();
+                attachCardListeners();
+            } catch (err) {
+                alert("Failed to save location details: " + err.message);
+                displayLocationDetails(locationName);
+            }
+        };
+
+        document.getElementById('zoom-in-btn').addEventListener('click', () => {
+            currentScale = Math.min(currentScale + 0.25, 3.5);
+            renderPage(currentScale);
+        });
+        document.getElementById('zoom-out-btn').addEventListener('click', () => {
+            currentScale = Math.max(currentScale - 0.25, 0.7);
+            renderPage(currentScale);
+        });
+        document.getElementById('reset-zoom-btn').addEventListener('click', () => {
+            currentScale = 1.4;
+            renderPage(currentScale);
+        });
+        toggleHalosBtn.addEventListener('click', () => {
+            showHalos = !showHalos;
+            viewportContainer.classList.toggle('hide-halos', !showHalos);
+            toggleHalosBtn.textContent = `Halos: ${showHalos ? 'ON' : 'OFF'}`;
+        });
+
+        loadPdf();
+    </script>
+</body>
+</html>
