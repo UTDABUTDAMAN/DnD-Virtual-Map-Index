@@ -23,8 +23,16 @@ Ensure Python 3.12+ and PostgreSQL are installed, then activate your virtual env
 ```bash
 python3 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 ```
+
+### Dependency Locks
+`requirements.in` and `requirements-dev.in` list direct runtime and development dependencies. The corresponding `.txt` files are generated, pinned locks. Install the dev lock to get `pip-tools`, then regenerate them with:
+```bash
+pip-compile requirements.in -o requirements.txt
+pip-compile requirements-dev.in -o requirements-dev.txt
+```
+For a runtime-only install, use `pip install -r requirements.txt`.
 
 ### 2. Configure Environment (`.env`)
 Copy the example environment configuration:
@@ -60,6 +68,14 @@ To run the PostgreSQL RLS integration test, provide that owner URL for fixture s
 ```bash
 MIGRATION_DATABASE_URL='postgresql+psycopg://dnd_map_app_owner:your-local-password@localhost:5432/dnd_map_app' ./venv/bin/pytest -q
 ```
+
+### Clear Local Database Data
+To delete all application records while keeping the PostgreSQL schema and Alembic revision, first create a backup, then truncate the application tables as a database owner:
+```bash
+sudo -u postgres pg_dump -Fc -f /tmp/dnd-map-index-before-clear.dump dnd_map_app
+sudo -u postgres psql -d dnd_map_app -c 'TRUNCATE TABLE location_secret, location, map_membership, map, campaign_membership, campaign, "user" RESTART IDENTITY CASCADE;'
+```
+Replace `dnd_map_app` with your database name. For a hosted database, run `pg_dump` and `psql` with the owner connection URL instead of using `sudo -u postgres`. This removes all users, campaigns, maps, memberships, locations, and GM notes. It keeps the schema and migration version; uploaded PDFs are stored separately and are not deleted.
 
 ### 3. Run the Application
 ```bash
