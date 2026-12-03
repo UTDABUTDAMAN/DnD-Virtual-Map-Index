@@ -1,5 +1,5 @@
 # DND Map App
-Way to present and store information for any map (places of interest, NPCs, story threads, etc.) using interactive PDF rendering, SQLite database persistence, and role-based access control.
+Way to present and store information for any map (places of interest, NPCs, story threads, etc.) using interactive PDF rendering, PostgreSQL persistence, and role-based access control.
 
 ---
 
@@ -7,7 +7,7 @@ Way to present and store information for any map (places of interest, NPCs, stor
 
 - **Interactive Map Viewer**: Renders one-page PDF maps using PDF.js. Game Masters place numbered markers by clicking the map and can change marker IDs for ordering.
 - **Map Publishing**: Newly uploaded maps remain hidden from players until a Game Master saves at least one marker.
-- **Location Database**: Displays and edits location lore, descriptions, and notes stored in SQLite with SQLAlchemy and Flask-Migrate.
+- **Location Database**: Displays and edits location lore, descriptions, and notes stored in PostgreSQL with SQLAlchemy and Alembic migrations.
 - **Dual-Role Authentication Flow**:
   - 🛡️ **Game Master**: Full access to inspect markers, edit public lore, and manage confidential **DM Notes / Secrets**.
   - ⚔️ **Player**: Explore the village, inspect markers, and edit public names and descriptions. DM Notes are completely hidden from players and protected against overwriting.
@@ -19,7 +19,7 @@ Way to present and store information for any map (places of interest, NPCs, stor
 ## Quick Start
 
 ### 1. Prerequisites & Virtual Environment
-Ensure Python 3.12+ is installed and activate your virtual environment:
+Ensure Python 3.12+ and PostgreSQL are installed, then activate your virtual environment:
 ```bash
 python3 -m venv venv
 source venv/bin/activate
@@ -34,8 +34,32 @@ cp .env.example .env
 
 Your `.env` file contains:
 - `SECRET_KEY`: Cryptographic signing key for Flask session cookies.
+- `DATABASE_URL`: SQLAlchemy PostgreSQL URL. The example uses local peer authentication; use `postgresql+psycopg://user:password@host:5432/database` for a password-authenticated server.
 - `GM_PASSWORD_HASH`: Werkzeug password hash for the Game Master role.
 - `PLAYER_PASSWORD_HASH`: Werkzeug password hash for the Player role.
+
+Create the configured database and apply its schema before running the app:
+```bash
+alembic -c migrations/alembic.ini upgrade head
+```
+
+Use separate PostgreSQL roles for the app and migrations. Create an owner role for schema migrations, a no-login runtime role, and a non-owner login for the app. Grant the runtime role to the app login so it can switch roles:
+```bash
+sudo -u postgres createuser --no-login dnd_map_app_runtime
+sudo -u postgres createuser --login --no-inherit dnd_map_app_login
+sudo -u postgres psql -d postgres -c "CREATE ROLE dnd_map_app_owner LOGIN;"
+sudo -u postgres createdb --owner=dnd_map_app_owner dnd_map_app
+sudo -u postgres psql -d dnd_map_app -c "GRANT dnd_map_app_runtime TO dnd_map_app_login;"
+```
+
+Set passwords locally with `\password` in `psql`, then place only the runtime URL in `.env` as `DATABASE_URL`. Pass the schema-owner URL only to Alembic, for example:
+```bash
+MIGRATION_DATABASE_URL='postgresql+psycopg://dnd_map_app_owner:your-local-password@localhost:5432/dnd_map_app' alembic -c migrations/alembic.ini upgrade head
+```
+To run the PostgreSQL RLS integration test, provide that owner URL for fixture setup as well:
+```bash
+MIGRATION_DATABASE_URL='postgresql+psycopg://dnd_map_app_owner:your-local-password@localhost:5432/dnd_map_app' ./venv/bin/pytest -q
+```
 
 ### 3. Run the Application
 ```bash

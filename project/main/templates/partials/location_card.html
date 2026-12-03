@@ -33,7 +33,7 @@
                 <span>DM Notes / Secrets (GM Only)</span>
             </div>
             <div class="section-content" style="border-left: 3px solid var(--accent-gold); background: rgba(229, 169, 60, 0.08);">
-                {{ location.notes or 'No GM notes recorded.' }}
+                {{ location_notes or 'No GM notes recorded.' }}
             </div>
             {% endif %}
         </div>
@@ -51,7 +51,7 @@
                 <span>🛡️</span>
                 <span>Edit DM Notes / Secrets (GM Only)</span>
             </div>
-            <textarea name="notes" class="form-control" rows="3" placeholder="Enter secret DM lore, monsters, treasures...">{{ location.notes or '' }}</textarea>
+            <textarea name="notes" class="form-control" rows="3" placeholder="Enter secret DM lore, monsters, treasures...">{{ location_notes or '' }}</textarea>
             {% endif %}
 
             <div style="display: flex; gap: 8px; margin-top: 12px;">

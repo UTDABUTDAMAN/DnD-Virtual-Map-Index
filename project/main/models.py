@@ -107,14 +107,27 @@ class Location(Base):
     location_id: Mapped[int] = mapped_column(nullable=False)
     x: Mapped[Optional[float]] = mapped_column(Float)
     y: Mapped[Optional[float]] = mapped_column(Float)
-    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[Optional[str]] = mapped_column(String(1000))
-    notes: Mapped[Optional[str]] = mapped_column(String(1000))
 
     map: Mapped['Map'] = relationship(back_populates='locations')
+    secret: Mapped[Optional['LocationSecret']] = relationship(
+        back_populates='location',
+        cascade='all, delete-orphan',
+        uselist=False,
+    )
 
     def __repr__(self) -> str:
         return f"<Location {self.name} (map={self.map_id})>"
+
+
+class LocationSecret(Base):
+    __tablename__ = 'location_secret'
+
+    location_id: Mapped[int] = mapped_column(ForeignKey('location.id'), primary_key=True)
+    notes: Mapped[str] = mapped_column(Text, nullable=False)
+
+    location: Mapped['Location'] = relationship(back_populates='secret')
 
 
 class CampaignMembership(Base):

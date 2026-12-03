@@ -15,7 +15,10 @@ if config.config_file_name is not None:
 
 logger = logging.getLogger('alembic.env')
 
-config.set_main_option('sqlalchemy.url', settings.DATABASE_URL.replace('%', '%%'))
+config.set_main_option(
+    'sqlalchemy.url',
+    (settings.MIGRATION_DATABASE_URL or settings.DATABASE_URL).replace('%', '%%'),
+)
 target_metadata = Base.metadata
 
 

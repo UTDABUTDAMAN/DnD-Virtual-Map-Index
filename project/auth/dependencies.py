@@ -4,7 +4,7 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
 from project.config import settings
-from project.database import get_db
+from project.database import get_db, set_rls_user
 from project.main.models import User
 from project.auth.security import decode_access_token
 
@@ -40,6 +40,7 @@ def get_optional_user(
     except (TypeError, ValueError):
         return None
 
+    set_rls_user(db, user_id)
     return db.get(User, user_id)
 
 

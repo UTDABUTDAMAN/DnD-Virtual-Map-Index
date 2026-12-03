@@ -13,6 +13,7 @@ from project.main.models import (
     Campaign,
     Map,
     Location,
+    LocationSecret,
     CampaignMembership,
     MapMembership,
     ROLE_GAMEMASTER,
@@ -273,15 +274,15 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
 
         # Existing location rows are retained and acquire coordinates on first placement.
         with self.TestingSessionLocal() as db:
-            db.add(
-                Location(
-                    map_id=map1_id,
-                    location_id=1,
-                    name="Old Tavern",
-                    description="Legacy public lore",
-                    notes="Legacy secret",
-                )
+            legacy_location = Location(
+                map_id=map1_id,
+                location_id=1,
+                name="Old Tavern",
+                description="Legacy public lore",
             )
+            db.add(legacy_location)
+            db.flush()
+            db.add(LocationSecret(location_id=legacy_location.id, notes="Legacy secret"))
             db.commit()
 
         # Alice places markers and publishes Map 1 before recording location details.
@@ -381,7 +382,8 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
             loc1 = db.query(Location).filter_by(map_id=map1_id, location_id=1).one()
             loc2 = db.query(Location).filter_by(map_id=map2_id, location_id=1).one()
             self.assertEqual(loc1.name, "Tavern Updated")
-            self.assertEqual(loc1.notes, "Secret Dragon Lair")
+            secret = db.query(LocationSecret).filter_by(location_id=loc1.id).one()
+            self.assertEqual(secret.notes, "Secret Dragon Lair")
             self.assertEqual(loc2.name, "Crypt Gate")
 
         # Carol (non-member) gets 403 everywhere on Camp A / Map 1

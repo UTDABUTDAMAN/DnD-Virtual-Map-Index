@@ -231,7 +231,7 @@
                         <div class="member-row">
                             <div>
                                 <strong>{{ member.player_name }}</strong>
-                                <div class="meta">@{{ member.user.username }}</div>
+                                <div class="meta">@{{ member.public_username }}</div>
                             </div>
                             <div style="display: flex; align-items: center; gap: 8px;">
                                 <span class="role-pill {{ 'gm-pill' if member.role == 'gamemaster' else 'player-pill' }}">
@@ -284,7 +284,7 @@
                             <div class="member-row">
                                 <div>
                                     <strong>{{ inv.player_name }}</strong>
-                                    <div class="meta">@{{ inv.user.username }} (Player)</div>
+                                    <div class="meta">@{{ inv.public_username }} (Player)</div>
                                 </div>
                                 <form method="POST" action="{{ url_for('remove_campaign_member', campaign_id=campaign.id, membership_id=inv.id) }}">
                                     <button type="submit" class="btn btn-danger">Cancel</button>

@@ -1,9 +1,10 @@
 import os
 import math
+from types import SimpleNamespace
 from typing import Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
-from sqlalchemy import select, func
+from sqlalchemy import select, func, text
 from sqlalchemy.orm import Session
 
 from project.database import get_db
@@ -22,6 +23,7 @@ from project.main.models import (
     Location,
     CampaignMembership,
     MapMembership,
+    LocationSecret,
     ROLE_GAMEMASTER,
     ROLE_PLAYER,
     VALID_ROLES,
@@ -33,6 +35,7 @@ from project.main.services import (
     get_campaign_membership,
     get_effective_player_name,
     get_active_members_for_map,
+    get_public_username,
     attach_map_to_campaign,
     invite_user_to_campaign,
     invite_user_to_map,
@@ -165,7 +168,7 @@ def campaign_detail(
     campaign, role = campaign_and_role
     my_membership = get_campaign_membership(db, user.id, campaign.id)
 
-    active_members = db.execute(
+    active_memberships = db.execute(
         select(CampaignMembership)
         .where(
             CampaignMembership.campaign_id == campaign.id,
@@ -173,8 +176,18 @@ def campaign_detail(
         )
         .order_by(CampaignMembership.created_at.asc())
     ).scalars().all()
+    active_members = [
+        SimpleNamespace(
+            id=member.id,
+            user_id=member.user_id,
+            role=member.role,
+            player_name=member.player_name,
+            public_username=get_public_username(db, member.user_id, campaign_id=campaign.id),
+        )
+        for member in active_memberships
+    ]
 
-    pending_invites = db.execute(
+    pending_memberships = db.execute(
         select(CampaignMembership)
         .where(
             CampaignMembership.campaign_id == campaign.id,
@@ -182,6 +195,16 @@ def campaign_detail(
         )
         .order_by(CampaignMembership.created_at.asc())
     ).scalars().all()
+    pending_invites = [
+        SimpleNamespace(
+            id=invitation.id,
+            user_id=invitation.user_id,
+            role=invitation.role,
+            player_name=invitation.player_name,
+            public_username=get_public_username(db, invitation.user_id, campaign_id=campaign.id),
+        )
+        for invitation in pending_memberships
+    ]
 
     maps = db.execute(
         select(Map)
@@ -366,7 +389,7 @@ def view_map(
 
     pending_map_invites = []
     if effective_role == ROLE_GAMEMASTER:
-        pending_map_invites = db.execute(
+        pending_map_memberships = db.execute(
             select(MapMembership)
             .where(
                 MapMembership.map_id == map_obj.id,
@@ -374,6 +397,16 @@ def view_map(
             )
             .order_by(MapMembership.created_at.asc())
         ).scalars().all()
+        pending_map_invites = [
+            SimpleNamespace(
+                id=invitation.id,
+                user_id=invitation.user_id,
+                role=invitation.role,
+                player_name=invitation.player_name,
+                public_username=get_public_username(db, invitation.user_id, map_id=map_obj.id),
+            )
+            for invitation in pending_map_memberships
+        ]
 
     gm_campaigns = []
     if map_obj.campaign_id is None and effective_role == ROLE_GAMEMASTER:
@@ -490,7 +523,6 @@ async def save_markers(
         for location in all_locations
         if location.x is None or location.y is None
     }
-    legacy_location_record_ids = {location.id for location in legacy_locations_by_marker_id.values()}
     for marker in validated:
         if marker["record_id"] is None and marker["marker_id"] in legacy_locations_by_marker_id:
             legacy_location = legacy_locations_by_marker_id[marker["marker_id"]]
@@ -510,15 +542,20 @@ async def save_markers(
     for record_id, location in placed_locations.items():
         if record_id not in retained_record_ids:
             db.delete(location)
-        else:
-            location.location_id = -location.id
-    for marker in validated:
-        location = all_locations_by_id.get(marker["record_id"])
-        if location is not None and location.id not in placed_locations:
-            location.location_id = -location.id
+    is_postgresql = db.get_bind().dialect.name == "postgresql"
+    if is_postgresql:
+        db.flush()
+        db.execute(
+            text("SELECT public.app_stage_marker_ids(:map_id, CAST(:ids AS integer[]))"),
+            {"map_id": map_obj.id, "ids": list(retained_record_ids)},
+        )
+    else:
+        for record_id in retained_record_ids:
+            location = all_locations_by_id.get(record_id)
+            if location is not None:
+                location.location_id = -location.id
     db.flush()
 
-    saved_markers = []
     for marker in validated:
         location = all_locations_by_id.get(marker["record_id"]) if marker["record_id"] is not None else None
         if location is None:
@@ -527,20 +564,40 @@ async def save_markers(
                 location_id=marker["marker_id"],
                 name=f"Marker {marker['marker_id']}",
                 description=None,
-                notes=None,
+                x=marker["x"],
+                y=marker["y"],
             )
             db.add(location)
+        elif is_postgresql:
+            db.execute(
+                text(
+                    "SELECT public.app_update_marker_position(" 
+                    ":map_id, :location_id, :marker_id, :x, :y)"
+                ),
+                {
+                    "map_id": map_obj.id,
+                    "location_id": marker["record_id"],
+                    "marker_id": marker["marker_id"],
+                    "x": marker["x"],
+                    "y": marker["y"],
+                },
+            )
         else:
-            previous_marker_id = location.location_id
             location.location_id = marker["marker_id"]
-            if location.id not in legacy_location_record_ids and location.name == f"Marker {previous_marker_id}":
-                location.name = f"Marker {marker['marker_id']}"
-        location.x = marker["x"]
-        location.y = marker["y"]
-        saved_markers.append(location)
+            location.x = marker["x"]
+            location.y = marker["y"]
 
     map_obj.markers_configured = True
     db.commit()
+    saved_markers = db.execute(
+        select(Location)
+        .where(
+            Location.map_id == map_obj.id,
+            Location.x.is_not(None),
+            Location.y.is_not(None),
+        )
+        .order_by(Location.location_id.asc())
+    ).scalars().all()
     return JSONResponse(
         {
             "markers": [
@@ -573,6 +630,10 @@ def get_location(
     ).scalar_one_or_none()
     if location is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Marker not found.")
+    location_notes = None
+    if effective_role == ROLE_GAMEMASTER:
+        secret = db.get(LocationSecret, location.id)
+        location_notes = secret.notes if secret is not None else None
 
     return templates.TemplateResponse(
         request,
@@ -583,6 +644,7 @@ def get_location(
             "location": location,
             "label": str(marker_id),
             "current_role": effective_role,
+            "location_notes": location_notes,
         },
     )
 
@@ -616,11 +678,21 @@ def save_location(
 
     location.name = new_name
     location.description = clean_desc
+    location_notes = None
     if effective_role == ROLE_GAMEMASTER and notes is not None:
-        location.notes = notes.strip()
+        secret = db.get(LocationSecret, location.id)
+        if secret is None:
+            secret = LocationSecret(location_id=location.id, notes=notes.strip())
+            db.add(secret)
+        else:
+            secret.notes = notes.strip()
+        location_notes = secret.notes
 
     db.commit()
     db.refresh(location)
+    if effective_role == ROLE_GAMEMASTER and notes is None:
+        secret = db.get(LocationSecret, location.id)
+        location_notes = secret.notes if secret is not None else None
     return templates.TemplateResponse(
         request,
         "partials/location_card.html",
@@ -630,6 +702,7 @@ def save_location(
             "location": location,
             "label": str(marker_id),
             "current_role": effective_role,
+            "location_notes": location_notes,
         },
     )
 
@@ -679,21 +752,32 @@ def transfer_campaign_ownership(
             status_code=status.HTTP_303_SEE_OTHER,
         )
 
-    active_gamemasters = db.execute(
-        select(CampaignMembership).where(
-            CampaignMembership.campaign_id == campaign.id,
-            CampaignMembership.status == STATUS_ACTIVE,
-            CampaignMembership.role == ROLE_GAMEMASTER,
+    if db.get_bind().dialect.name == "postgresql":
+        transferred = db.execute(
+            select(func.app_transfer_campaign_ownership(campaign.id, target.id))
+        ).scalar_one()
+    else:
+        active_gamemasters = db.execute(
+            select(CampaignMembership).where(
+                CampaignMembership.campaign_id == campaign.id,
+                CampaignMembership.status == STATUS_ACTIVE,
+                CampaignMembership.role == ROLE_GAMEMASTER,
+            )
+        ).scalars().all()
+        for membership in active_gamemasters:
+            membership.role = ROLE_PLAYER
+        target.role = ROLE_GAMEMASTER
+        transferred = True
+    if not transferred:
+        flash(request, "Ownership can only be transferred to an active campaign player.", "error")
+        return RedirectResponse(
+            url=request.url_for("campaign_detail", campaign_id=campaign.id),
+            status_code=status.HTTP_303_SEE_OTHER,
         )
-    ).scalars().all()
-    for membership in active_gamemasters:
-        membership.role = ROLE_PLAYER
-
-    target.role = ROLE_GAMEMASTER
     db.commit()
     flash(
         request,
-        f'Campaign ownership transferred to {target.user.username}. You are now a player.',
+        f'Campaign ownership transferred to {get_public_username(db, target.user_id, campaign_id=campaign.id)}. You are now a player.',
         "success",
     )
     return RedirectResponse(
@@ -750,7 +834,6 @@ def respond_campaign_invite(
     custom_name = player_name.strip()
     if clean_action == "accept":
         membership.status = STATUS_ACTIVE
-        membership.role = ROLE_PLAYER
         if custom_name:
             membership.player_name = custom_name
         db.commit()

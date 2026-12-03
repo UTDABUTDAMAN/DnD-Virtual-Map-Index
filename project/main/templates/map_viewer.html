@@ -281,7 +281,7 @@
                             <div class="member-row">
                                 <div>
                                     <strong>{{ member.player_name }}</strong>
-                                    <div class="meta">@{{ member.user.username }} &bull; {{ member.source }}</div>
+                                    <div class="meta">@{{ member.username }} &bull; {{ member.source }}</div>
                                 </div>
                                 <span class="role-pill {{ 'gm-pill' if member.role == 'gamemaster' else 'player-pill' }}">
                                     {{ 'GM' if member.role == 'gamemaster' else 'Player' }}
@@ -325,7 +325,7 @@
                                 <div class="member-row">
                                     <div>
                                         <strong>{{ inv.player_name }}</strong>
-                                        <div class="meta">@{{ inv.user.username }} ({{ inv.role }})</div>
+                                        <div class="meta">@{{ inv.public_username }} ({{ inv.role }})</div>
                                     </div>
                                     <form method="POST" action="{{ url_for('remove_map_member', map_id=map_obj.id, membership_id=inv.id) }}">
                                         <button type="submit" class="btn logout-btn" style="padding: 3px 8px; font-size: 0.75rem;">Cancel</button>

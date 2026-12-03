@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import select, func, or_
 from sqlalchemy.orm import Session
 
-from project.database import get_db
+from project.database import get_db, set_rls_auth_mode, set_rls_user
 from project.main.models import User
 from project.templating import templates, flash
 from project.auth.security import create_access_token, set_auth_cookie, clear_auth_cookie
@@ -41,14 +41,18 @@ def _lookup_user_by_identifier(db: Session, identifier: str) -> Optional[User]:
     clean = identifier.strip()
     if not clean:
         return None
-    return db.execute(
-        select(User).where(
-            or_(
-                func.lower(User.username) == clean.lower(),
-                func.lower(User.email) == clean.lower(),
+    set_rls_auth_mode(db, "lookup")
+    try:
+        return db.execute(
+            select(User).where(
+                or_(
+                    func.lower(User.username) == clean.lower(),
+                    func.lower(User.email) == clean.lower(),
+                )
             )
-        )
-    ).scalar_one_or_none()
+        ).scalar_one_or_none()
+    finally:
+        set_rls_auth_mode(db, None)
 
 
 @router.get("/register", name="register")
@@ -96,14 +100,18 @@ def register_submit(
     if password != confirm_password:
         return render_error("Passwords do not match.")
 
-    existing = db.execute(
-        select(User).where(
-            or_(
-                func.lower(User.username) == clean_username.lower(),
-                func.lower(User.email) == clean_email.lower(),
+    set_rls_auth_mode(db, "lookup")
+    try:
+        existing = db.execute(
+            select(User).where(
+                or_(
+                    func.lower(User.username) == clean_username.lower(),
+                    func.lower(User.email) == clean_email.lower(),
+                )
             )
-        )
-    ).scalar_one_or_none()
+        ).scalar_one_or_none()
+    finally:
+        set_rls_auth_mode(db, None)
 
     if existing:
         if existing.username.lower() == clean_username.lower():
@@ -112,7 +120,11 @@ def register_submit(
 
     user = User(username=clean_username, email=clean_email)
     user.set_password(password)
+    set_rls_auth_mode(db, "register")
     db.add(user)
+    db.flush()
+    set_rls_user(db, user.id)
+    set_rls_auth_mode(db, None)
     db.commit()
     db.refresh(user)
 

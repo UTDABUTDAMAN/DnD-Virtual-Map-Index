@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from werkzeug.utils import secure_filename
 
 from project.config import settings
+from project.database import set_rls_auth_mode
 from project.main.models import (
     User,
     Campaign,
@@ -32,13 +33,17 @@ def find_user_by_identifier(db: Session, identifier: str) -> Optional[User]:
     clean = identifier.strip()
     if not clean:
         return None
-    stmt = select(User).where(
-        or_(
-            func.lower(User.username) == clean.lower(),
-            func.lower(User.email) == clean.lower(),
+    set_rls_auth_mode(db, 'lookup')
+    try:
+        stmt = select(User).where(
+            or_(
+                func.lower(User.username) == clean.lower(),
+                func.lower(User.email) == clean.lower(),
+            )
         )
-    )
-    return db.execute(stmt).scalar_one_or_none()
+        return db.execute(stmt).scalar_one_or_none()
+    finally:
+        set_rls_auth_mode(db, None)
 
 
 def get_campaign_membership(db: Session, user_id: int, campaign_id: int) -> Optional[CampaignMembership]:
@@ -100,6 +105,21 @@ def get_effective_player_name(db: Session, user: User, map_obj: Map) -> str:
     return user.username
 
 
+def get_public_username(
+    db: Session,
+    user_id: int,
+    campaign_id: Optional[int] = None,
+    map_id: Optional[int] = None,
+) -> str:
+    if db.get_bind().dialect.name == 'postgresql':
+        return db.execute(
+            select(func.app_public_username(user_id, campaign_id, map_id))
+        ).scalar_one_or_none() or ''
+
+    user = db.get(User, user_id)
+    return user.username if user is not None else ''
+
+
 def get_active_members_for_map(db: Session, map_obj: Map) -> list[dict]:
     """
     Return deduplicated active members for a map (by user_id), combining direct
@@ -120,7 +140,7 @@ def get_active_members_for_map(db: Session, map_obj: Map) -> list[dict]:
         for cm in camp_members:
             merged[cm.user_id] = {
                 'user_id': cm.user_id,
-                'user': cm.user,
+                'username': get_public_username(db, cm.user_id, map_id=map_obj.id),
                 'role': cm.role,
                 'player_name': cm.player_name,
                 'source': 'campaign',
@@ -140,7 +160,7 @@ def get_active_members_for_map(db: Session, map_obj: Map) -> list[dict]:
         if existing is None:
             merged[mm.user_id] = {
                 'user_id': mm.user_id,
-                'user': mm.user,
+                'username': get_public_username(db, mm.user_id, map_id=map_obj.id),
                 'role': mm.role,
                 'player_name': mm.player_name,
                 'source': 'map',
@@ -207,7 +227,6 @@ def attach_map_to_campaign(
         else:
             if mm.status == STATUS_ACTIVE and existing.status != STATUS_ACTIVE:
                 existing.status = STATUS_ACTIVE
-                existing.role = ROLE_PLAYER
             if not existing.player_name and mm.player_name:
                 existing.player_name = mm.player_name
 
@@ -226,32 +245,31 @@ def invite_user_to_campaign(
     if target_user is None:
         return False, f'No user found with username or email "{identifier}".'
 
-    display_name = (player_name or '').strip() or target_user.username
+    target_username = target_user.username
+    display_name = (player_name or '').strip() or target_username
     existing = get_campaign_membership(db, target_user.id, campaign_obj.id)
 
     if existing:
         if existing.status == STATUS_ACTIVE:
-            return False, f'{target_user.username} is already an active member of this campaign.'
+            return False, f'{target_username} is already an active member of this campaign.'
         if existing.status == STATUS_INVITED:
-            return False, f'{target_user.username} already has a pending invitation.'
-        existing.status = STATUS_INVITED
-        existing.role = ROLE_PLAYER
-        existing.player_name = display_name
-        existing.invited_by_id = inviter_id
-    else:
-        db.add(
-            CampaignMembership(
-                campaign_id=campaign_obj.id,
-                user_id=target_user.id,
-                role=ROLE_PLAYER,
-                status=STATUS_INVITED,
-                player_name=display_name,
-                invited_by_id=inviter_id,
-            )
+            return False, f'{target_username} already has a pending invitation.'
+        db.delete(existing)
+        db.flush()
+
+    db.add(
+        CampaignMembership(
+            campaign_id=campaign_obj.id,
+            user_id=target_user.id,
+            role=ROLE_PLAYER,
+            status=STATUS_INVITED,
+            player_name=display_name,
+            invited_by_id=inviter_id,
         )
+    )
 
     db.commit()
-    return True, f'Invited {target_user.username} (as "{display_name}") to {campaign_obj.name}.'
+    return True, f'Invited {target_username} (as "{display_name}") to {campaign_obj.name}.'
 
 
 def invite_user_to_map(
@@ -268,38 +286,37 @@ def invite_user_to_map(
     target_user = find_user_by_identifier(db, identifier)
     if target_user is None:
         return False, f'No user found with username or email "{identifier}".'
+    target_username = target_user.username
 
     if map_obj.campaign_id is not None:
         camp_mem = get_campaign_membership(db, target_user.id, map_obj.campaign_id)
         if camp_mem and camp_mem.status == STATUS_ACTIVE:
-            return False, f'{target_user.username} already has access via the campaign.'
+            return False, f'{target_username} already has access via the campaign.'
 
-    display_name = (player_name or '').strip() or target_user.username
+    display_name = (player_name or '').strip() or target_username
     existing = get_map_membership(db, target_user.id, map_obj.id)
 
     if existing:
         if existing.status == STATUS_ACTIVE:
-            return False, f'{target_user.username} is already an active member of this map.'
+            return False, f'{target_username} is already an active member of this map.'
         if existing.status == STATUS_INVITED:
-            return False, f'{target_user.username} already has a pending invitation.'
-        existing.status = STATUS_INVITED
-        existing.role = role
-        existing.player_name = display_name
-        existing.invited_by_id = inviter_id
-    else:
-        db.add(
-            MapMembership(
-                map_id=map_obj.id,
-                user_id=target_user.id,
-                role=role,
-                status=STATUS_INVITED,
-                player_name=display_name,
-                invited_by_id=inviter_id,
-            )
+            return False, f'{target_username} already has a pending invitation.'
+        db.delete(existing)
+        db.flush()
+
+    db.add(
+        MapMembership(
+            map_id=map_obj.id,
+            user_id=target_user.id,
+            role=role,
+            status=STATUS_INVITED,
+            player_name=display_name,
+            invited_by_id=inviter_id,
         )
+    )
 
     db.commit()
-    return True, f'Invited {target_user.username} (as "{display_name}") to {map_obj.name}.'
+    return True, f'Invited {target_username} (as "{display_name}") to {map_obj.name}.'
 
 
 def save_uploaded_pdf(
