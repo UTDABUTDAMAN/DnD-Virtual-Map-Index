@@ -1,16 +1,17 @@
-# DnD-Virtual-Map-Index
+# DND Map App
 Way to present and store information for any map (places of interest, NPCs, story threads, etc.) using interactive PDF rendering, SQLite database persistence, and role-based access control.
 
 ---
 
 ## Features
 
-- **Interactive Map Viewer**: Renders high-resolution PDF maps using PDF.js with clickable interactive text markers (e.g. `V1`, `V2`, etc.).
+- **Interactive Map Viewer**: Renders one-page PDF maps using PDF.js. Game Masters place numbered markers by clicking the map and can change marker IDs for ordering.
+- **Map Publishing**: Newly uploaded maps remain hidden from players until a Game Master saves at least one marker.
 - **Location Database**: Displays and edits location lore, descriptions, and notes stored in SQLite with SQLAlchemy and Flask-Migrate.
 - **Dual-Role Authentication Flow**:
   - 🛡️ **Game Master**: Full access to inspect markers, edit public lore, and manage confidential **DM Notes / Secrets**.
   - ⚔️ **Player**: Explore the village, inspect markers, and edit public names and descriptions. DM Notes are completely hidden from players and protected against overwriting.
-- **Protected PDF Serving**: Raw map PDFs are served exclusively to authenticated sessions through protected Flask endpoints, preventing unauthenticated static file leaks.
+- **Protected PDF Serving**: Raw map PDFs are served through authenticated endpoints; players cannot fetch a map until its Game Master has saved markers.
 - **Werkzeug Security**: Password hashes stored securely in `.env` using Werkzeug cryptographic hashing (`check_password_hash`).
 
 ---
@@ -66,7 +67,7 @@ python scripts/gen_secret_key.py
 ## Project Structure
 
 ```
-DnD-Virtual-Map-Index/
+DND-Map-App/
 ├── app.py                      # Application entry point
 ├── project/
 │   ├── __init__.py             # Flask application factory & .env loader

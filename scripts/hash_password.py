@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Password Hash Generator for DnD Virtual Map Index
+Password Hash Generator for DND Map App
 Generates secure password hashes using Werkzeug for storage in .env.
 """
 import sys
@@ -10,7 +10,7 @@ from werkzeug.security import generate_password_hash
 
 def main():
     print("=" * 60)
-    print("DnD Virtual Map Index - Password Hash Generator")
+    print("DND Map App - Password Hash Generator")
     print("=" * 60)
 
     if len(sys.argv) == 3:

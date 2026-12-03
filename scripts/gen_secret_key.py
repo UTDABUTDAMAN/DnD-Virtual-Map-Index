@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Secret Key Generator for DnD Virtual Map Index
+Secret Key Generator for DND Map App
 Generates a cryptographically secure SECRET_KEY for Flask session signing.
 """
 import secrets
@@ -8,7 +8,7 @@ import secrets
 
 def main():
     print("=" * 60)
-    print("DnD Virtual Map Index - Secret Key Generator")
+    print("DND Map App - Secret Key Generator")
     print("=" * 60)
 
     # Generate 32 bytes (256 bits) of cryptographic randomness as a 64-char hex string

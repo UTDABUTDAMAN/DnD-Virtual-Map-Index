@@ -138,6 +138,42 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertIn("@alice", res.text)
 
+    def test_map_lists_render_thumbnails_and_sort_lexicographically(self):
+        self.register("alice", "alice@example.com")
+        self.client.post("/campaigns/create", data={"name": "Sorting Campaign"})
+        with self.TestingSessionLocal() as db:
+            campaign_id = db.query(Campaign).filter_by(name="Sorting Campaign").one().id
+
+        for name in ("Zulu Campaign Map", "Alpha Campaign Map"):
+            self.client.post(
+                f"/campaigns/{campaign_id}/maps/create",
+                data={"name": name},
+                files=[self.make_pdf_upload(f"{name}.pdf")],
+            )
+        for name in ("Zulu Standalone Map", "Alpha Standalone Map"):
+            self.client.post(
+                "/maps/create",
+                data={"name": name},
+                files=[self.make_pdf_upload(f"{name}.pdf")],
+            )
+
+        campaign_page = self.client.get(f"/campaigns/{campaign_id}")
+        self.assertLess(
+            campaign_page.text.index("Alpha Campaign Map"),
+            campaign_page.text.index("Zulu Campaign Map"),
+        )
+        self.assertIn('class="map-thumbnail"', campaign_page.text)
+        self.assertIn("/maps/", campaign_page.text)
+        self.assertEqual(self.client.get("/static/js/map-thumbnails.js").status_code, 200)
+
+        dashboard_page = self.client.get("/dashboard")
+        self.assertLess(
+            dashboard_page.text.index("Alpha Standalone Map"),
+            dashboard_page.text.index("Zulu Standalone Map"),
+        )
+        self.assertIn('class="map-thumbnail"', dashboard_page.text)
+        self.assertIn("Loading preview...", dashboard_page.text)
+
     def test_dual_roles_inheritance_and_scoped_locations(self):
         self.register("alice", "alice@example.com")
         self.client.post("/campaigns/create", data={"name": "Camp A", "player_name": "GM Alice"})
@@ -183,6 +219,12 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
             inv_a_id = inv_a.id
         self.client.post(f"/invitations/campaign/{inv_a_id}/respond", data={"action": "accept"})
 
+        with self.TestingSessionLocal() as db:
+            map1_id = db.query(Map).filter_by(name="Village A").one().id
+        self.assertIn("preparing this map", self.client.get(f"/maps/{map1_id}").text)
+        self.assertEqual(self.client.get(f"/maps/{map1_id}/pdf").status_code, 403)
+        self.assertEqual(self.client.get(f"/maps/{map1_id}/locations/1").status_code, 403)
+
         res = self.client.post(
             f"/campaigns/{camp_b_id}/invite",
             data={"identifier": "alice", "player_name": "Shadow", "role": "player"},
@@ -195,6 +237,15 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
             data={"name": "Dungeon B"},
             files=[self.make_pdf_upload("dungeon_b.pdf")],
             follow_redirects=True,
+        )
+        with self.TestingSessionLocal() as db:
+            map2_id = db.query(Map).filter_by(name="Dungeon B").one().id
+        self.assertEqual(
+            self.client.post(
+                f"/maps/{map2_id}/markers",
+                json=[{"marker_id": 1, "x": 0.6, "y": 0.4}],
+            ).status_code,
+            200,
         )
         self.logout()
 
@@ -220,9 +271,62 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
             self.assertIsNone(get_effective_map_role(db, carol.id, map1))
             map1_id, map2_id = map1.id, map2.id
 
-        # Alice (GM on Map 1) records V1 with secret notes
+        # Existing location rows are retained and acquire coordinates on first placement.
+        with self.TestingSessionLocal() as db:
+            db.add(
+                Location(
+                    map_id=map1_id,
+                    location_id=1,
+                    name="Old Tavern",
+                    description="Legacy public lore",
+                    notes="Legacy secret",
+                )
+            )
+            db.commit()
+
+        # Alice places markers and publishes Map 1 before recording location details.
+        invalid_markers = self.client.post(
+            f"/maps/{map1_id}/markers",
+            json=[
+                {"marker_id": 1, "x": 0.25, "y": 0.75},
+                {"marker_id": 1, "x": 0.8, "y": 0.8},
+            ],
+        )
+        self.assertEqual(invalid_markers.status_code, 422)
+        invalid_coordinates = self.client.post(
+            f"/maps/{map1_id}/markers",
+            json=[{"marker_id": 1, "x": 1.1, "y": 0.75}],
+        )
+        self.assertEqual(invalid_coordinates.status_code, 422)
+        marker_response = self.client.post(
+            f"/maps/{map1_id}/markers",
+            json=[{"marker_id": 1, "x": 0.25, "y": 0.75}],
+        )
+        self.assertEqual(marker_response.status_code, 200)
+        first_marker = marker_response.json()["markers"][0]
+        self.assertEqual(first_marker["marker_id"], 1)
+        self.assertAlmostEqual(first_marker["x"], 0.25)
+
+        # Marker IDs can be changed while preserving their position and location details.
+        renumbered = self.client.post(
+            f"/maps/{map1_id}/markers",
+            json=[{"record_id": first_marker["record_id"], "marker_id": 7, "x": 0.25, "y": 0.75}],
+        )
+        self.assertEqual(renumbered.status_code, 200)
+        self.assertEqual(renumbered.json()["markers"][0]["marker_id"], 7)
         res = self.client.post(
-            f"/maps/{map1_id}/locations/V1/save",
+            f"/maps/{map1_id}/markers",
+            json=[{"record_id": first_marker["record_id"], "marker_id": 1, "x": 0.25, "y": 0.75}],
+        )
+        self.assertEqual(res.status_code, 200)
+        legacy_location = self.client.get(f"/maps/{map1_id}/locations/1")
+        self.assertIn("Old Tavern", legacy_location.text)
+        self.assertIn("Legacy public lore", legacy_location.text)
+        self.assertIn("Legacy secret", legacy_location.text)
+
+        # Alice edits the placed marker's details and secret notes.
+        res = self.client.post(
+            f"/maps/{map1_id}/locations/1/save",
             data={"name": "Tavern", "description": "Cozy inn", "notes": "Secret Dragon Lair"},
         )
         self.assertEqual(res.status_code, 200)
@@ -232,24 +336,31 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
         # Bob (Player on Map 1) sees public fields, NOT secret notes, and cannot overwrite notes
         self.login("bob")
         self.assertEqual(self.client.get(f"/maps/{map1_id}").status_code, 200)
+        self.assertEqual(
+            self.client.post(
+                f"/maps/{map1_id}/markers",
+                json=[{"marker_id": 1, "x": 0.25, "y": 0.75}],
+            ).status_code,
+            403,
+        )
         pdf_res = self.client.get(f"/maps/{map1_id}/pdf")
         self.assertEqual(pdf_res.status_code, 200)
         self.assertTrue(pdf_res.content.startswith(b"%PDF-"))
 
-        res = self.client.get(f"/maps/{map1_id}/locations/V1")
+        res = self.client.get(f"/maps/{map1_id}/locations/1")
         self.assertIn("Cozy inn", res.text)
         self.assertNotIn("Secret Dragon Lair", res.text)
 
         res = self.client.post(
-            f"/maps/{map1_id}/locations/V1/save",
+            f"/maps/{map1_id}/locations/1/save",
             data={"name": "Tavern Updated", "description": "Busy inn", "notes": "Player overwrite attempt"},
         )
         self.assertEqual(res.status_code, 200)
         self.assertNotIn("Player overwrite attempt", res.text)
 
-        # Bob (GM on Map 2) can create V1 independently on Map 2
+        # Bob (GM on Map 2) can create location details for its placed marker.
         res = self.client.post(
-            f"/maps/{map2_id}/locations/V1/save",
+            f"/maps/{map2_id}/locations/1/save",
             data={"name": "Crypt Gate", "description": "Stone door", "notes": "Trap DC 15"},
         )
         self.assertEqual(res.status_code, 200)
@@ -278,7 +389,82 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
         self.assertEqual(self.client.get(f"/campaigns/{camp_a_id}").status_code, 403)
         self.assertEqual(self.client.get(f"/maps/{map1_id}").status_code, 403)
         self.assertEqual(self.client.get(f"/maps/{map1_id}/pdf").status_code, 403)
-        self.assertEqual(self.client.get(f"/maps/{map1_id}/locations/V1").status_code, 403)
+        self.assertEqual(self.client.get(f"/maps/{map1_id}/locations/1").status_code, 403)
+
+    def test_campaign_invites_are_players_and_ownership_can_be_transferred(self):
+        self.register("alice", "alice@example.com")
+        self.client.post("/campaigns/create", data={"name": "Ownership Campaign"})
+        self.logout()
+
+        self.register("bob", "bob@example.com")
+        self.logout()
+
+        with self.TestingSessionLocal() as db:
+            campaign = db.query(Campaign).filter_by(name="Ownership Campaign").one()
+            campaign_id = campaign.id
+
+        self.login("alice")
+        campaign_page = self.client.get(f"/campaigns/{campaign_id}")
+        self.assertNotIn('id="invite-role"', campaign_page.text)
+
+        invite_response = self.client.post(
+            f"/campaigns/{campaign_id}/invite",
+            data={"identifier": "bob", "role": ROLE_GAMEMASTER},
+            follow_redirects=True,
+        )
+        self.assertIn("Invited bob", invite_response.text)
+
+        with self.TestingSessionLocal() as db:
+            bob = db.query(User).filter_by(username="bob").one()
+            invitation = db.query(CampaignMembership).filter_by(
+                campaign_id=campaign_id,
+                user_id=bob.id,
+            ).one()
+            self.assertEqual(invitation.role, ROLE_PLAYER)
+            invitation_id = invitation.id
+
+        self.logout()
+        self.login("bob")
+        self.client.post(
+            f"/invitations/campaign/{invitation_id}/respond",
+            data={"action": "accept"},
+        )
+        self.logout()
+
+        self.login("alice")
+        campaign_page = self.client.get(f"/campaigns/{campaign_id}")
+        self.assertIn("Are you sure you want to transfer campaign ownership?", campaign_page.text)
+
+        with self.TestingSessionLocal() as db:
+            bob = db.query(User).filter_by(username="bob").one()
+            bob_membership = db.query(CampaignMembership).filter_by(
+                campaign_id=campaign_id,
+                user_id=bob.id,
+            ).one()
+            bob_membership_id = bob_membership.id
+
+        response = self.client.post(
+            f"/campaigns/{campaign_id}/members/{bob_membership_id}/transfer-ownership",
+            follow_redirects=True,
+        )
+        self.assertIn("You are now a player", response.text)
+
+        with self.TestingSessionLocal() as db:
+            memberships = db.query(CampaignMembership).filter_by(
+                campaign_id=campaign_id,
+                status=STATUS_ACTIVE,
+            ).all()
+            roles_by_user = {membership.user.username: membership.role for membership in memberships}
+            self.assertEqual(roles_by_user, {"alice": ROLE_PLAYER, "bob": ROLE_GAMEMASTER})
+            self.assertEqual(
+                sum(membership.role == ROLE_GAMEMASTER for membership in memberships),
+                1,
+            )
+
+        self.assertEqual(
+            self.client.post(f"/campaigns/{campaign_id}/invite", data={"identifier": "alice"}).status_code,
+            403,
+        )
 
     def test_standalone_map_creation_and_attach_merges_unique_players(self):
         self.register("alice", "alice@example.com")

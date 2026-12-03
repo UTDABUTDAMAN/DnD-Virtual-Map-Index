@@ -1,5 +1,4 @@
 import os
-import re
 import uuid
 from typing import Optional
 from fastapi import UploadFile
@@ -199,7 +198,7 @@ def attach_map_to_campaign(
                 CampaignMembership(
                     campaign_id=campaign_obj.id,
                     user_id=mm.user_id,
-                    role=mm.role,
+                    role=ROLE_PLAYER,
                     status=mm.status,
                     player_name=mm.player_name,
                     invited_by_id=mm.invited_by_id or actor_user_id,
@@ -208,6 +207,7 @@ def attach_map_to_campaign(
         else:
             if mm.status == STATUS_ACTIVE and existing.status != STATUS_ACTIVE:
                 existing.status = STATUS_ACTIVE
+                existing.role = ROLE_PLAYER
             if not existing.player_name and mm.player_name:
                 existing.player_name = mm.player_name
 
@@ -220,12 +220,8 @@ def invite_user_to_campaign(
     campaign_obj: Campaign,
     identifier: str,
     inviter_id: int,
-    role: str = ROLE_PLAYER,
     player_name: Optional[str] = None,
 ) -> tuple[bool, str]:
-    if role not in VALID_ROLES:
-        return False, 'Invalid role specified.'
-
     target_user = find_user_by_identifier(db, identifier)
     if target_user is None:
         return False, f'No user found with username or email "{identifier}".'
@@ -239,7 +235,7 @@ def invite_user_to_campaign(
         if existing.status == STATUS_INVITED:
             return False, f'{target_user.username} already has a pending invitation.'
         existing.status = STATUS_INVITED
-        existing.role = role
+        existing.role = ROLE_PLAYER
         existing.player_name = display_name
         existing.invited_by_id = inviter_id
     else:
@@ -247,7 +243,7 @@ def invite_user_to_campaign(
             CampaignMembership(
                 campaign_id=campaign_obj.id,
                 user_id=target_user.id,
-                role=role,
+                role=ROLE_PLAYER,
                 status=STATUS_INVITED,
                 player_name=display_name,
                 invited_by_id=inviter_id,
@@ -335,37 +331,3 @@ def save_uploaded_pdf(
     return stored_name, None
 
 
-def parse_marker_id(name: str, marker_pattern: str = r'^V\d+$') -> Optional[int]:
-    """Extract an integer marker ID if the clicked text matches a numbered marker like V1, V24."""
-    clean = name.strip()
-    if marker_pattern == r'^V\d+$':
-        if clean.upper().startswith('V') and clean[1:].isdigit():
-            return int(clean[1:])
-        return None
-
-    try:
-        if re.match(marker_pattern, clean, re.IGNORECASE):
-            digits = re.search(r'\d+', clean)
-            if digits:
-                return int(digits.group(0))
-    except re.error:
-        pass
-    return None
-
-
-def find_location_for_map(db: Session, map_obj: Map, clean_name: str, marker_id: Optional[int]) -> Optional[Location]:
-    """Locate a Location strictly scoped to map_obj.id."""
-    if marker_id is not None:
-        stmt = select(Location).where(
-            Location.map_id == map_obj.id,
-            or_(
-                func.lower(Location.name) == func.lower(clean_name),
-                Location.location_id == marker_id,
-            ),
-        )
-    else:
-        stmt = select(Location).where(
-            Location.map_id == map_obj.id,
-            func.lower(Location.name) == func.lower(clean_name),
-        )
-    return db.execute(stmt).scalar_one_or_none()

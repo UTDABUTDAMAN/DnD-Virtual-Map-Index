@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dashboard - DnD Virtual Map Index</title>
+    <title>Dashboard - DND Map App</title>
     <style>
         :root {
             --bg-dark: #12151b;
@@ -80,6 +80,19 @@
             flex-direction: column;
             gap: 10px;
         }
+        .map-thumbnail {
+            width: 100%;
+            aspect-ratio: 16 / 9;
+            display: grid;
+            place-items: center;
+            overflow: hidden;
+            background: #101319;
+            border: 1px solid var(--border-color);
+            color: var(--text-secondary);
+            font-size: 0.78rem;
+        }
+        .map-thumbnail canvas { display: none; max-width: 100%; max-height: 100%; object-fit: contain; }
+        .map-thumbnail.loaded canvas { display: block; }
         .card h3 { font-size: 1.05rem; color: var(--accent-gold); }
         .card p { font-size: 0.86rem; color: var(--text-secondary); line-height: 1.4; }
         .role-pill {
@@ -138,7 +151,7 @@
 </head>
 <body>
     <header>
-        <h1>🗺️ DnD Virtual Map Index</h1>
+        <h1>🗺️ DND Map App</h1>
         <div class="header-right">
             <span class="user-pill">@{{ current_user.username }}</span>
             <a href="{{ url_for('logout') }}" class="btn btn-danger">Log Out</a>
@@ -168,7 +181,7 @@
                     <div>
                         <strong>Campaign: {{ inv.campaign.name }}</strong>
                         <div class="meta">
-                            Invited as <strong>{{ 'Game Master' if inv.role == 'gamemaster' else 'Player' }}</strong>
+                            Invited as <strong>Player</strong>
                             (default display name: {{ inv.player_name }})
                         </div>
                     </div>
@@ -260,6 +273,10 @@
                         <div class="cards">
                             {% for mm in standalone_memberships %}
                                 <div class="card">
+                                    <div class="map-thumbnail" {% if mm.map.markers_configured or mm.role == 'gamemaster' %}data-pdf-url="{{ url_for('get_map_pdf', map_id=mm.map.id) }}"{% else %}data-placeholder="Map in preparation"{% endif %}>
+                                        <canvas aria-label="Preview of {{ mm.map.name }}"></canvas>
+                                        <span>{{ 'Loading preview...' if mm.map.markers_configured or mm.role == 'gamemaster' else 'Map in preparation' }}</span>
+                                    </div>
                                     <span class="role-pill {{ 'gm-pill' if mm.role == 'gamemaster' else 'player-pill' }}">
                                         {{ '🛡️ Game Master' if mm.role == 'gamemaster' else '⚔️ Player' }}
                                     </span>
@@ -307,15 +324,12 @@
                             <label for="map-pdf">PDF Map File</label>
                             <input type="file" id="map-pdf" name="pdf_file" class="form-control" accept="application/pdf,.pdf" required>
                         </div>
-                        <div class="form-group">
-                            <label for="map-pattern">Marker Pattern (Regex)</label>
-                            <input type="text" id="map-pattern" name="marker_pattern" class="form-control" value="^V\d+$">
-                        </div>
                         <button type="submit" class="btn btn-gold" style="width: 100%;">Create Standalone Map</button>
                     </form>
                 </div>
             </div>
         </section>
     </div>
+    <script type="module" src="{{ url_for('static', path='js/map-thumbnails.js') }}"></script>
 </body>
 </html>

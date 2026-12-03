@@ -1,7 +1,8 @@
 import os
+import math
 from typing import Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
@@ -36,8 +37,6 @@ from project.main.services import (
     invite_user_to_campaign,
     invite_user_to_map,
     save_uploaded_pdf,
-    parse_marker_id,
-    find_location_for_map,
 )
 
 router = APIRouter()
@@ -78,7 +77,7 @@ def dashboard(
             MapMembership.status == STATUS_ACTIVE,
             Map.campaign_id.is_(None),
         )
-        .order_by(Map.created_at.desc())
+        .order_by(func.lower(Map.name).asc(), Map.name.asc())
     ).scalars().all()
 
     pending_campaign_invites = db.execute(
@@ -187,7 +186,7 @@ def campaign_detail(
     maps = db.execute(
         select(Map)
         .where(Map.campaign_id == campaign.id)
-        .order_by(Map.created_at.desc())
+        .order_by(func.lower(Map.name).asc(), Map.name.asc())
     ).scalars().all()
 
     attachable_maps = []
@@ -225,7 +224,6 @@ def create_campaign_map(
     request: Request,
     name: str = Form(""),
     description: str = Form(""),
-    marker_pattern: str = Form(r"^V\d+$"),
     pdf_file: UploadFile = File(...),
     campaign: Campaign = Depends(require_campaign_gm),
     user: User = Depends(get_current_user),
@@ -256,7 +254,6 @@ def create_campaign_map(
         name=clean_name,
         description=description.strip() or None,
         pdf_filename=stored_filename,
-        marker_pattern=marker_pattern.strip() or r"^V\d+$",
         created_by_id=user.id,
     )
     db.add(new_map)
@@ -275,7 +272,6 @@ def create_standalone_map(
     request: Request,
     name: str = Form(""),
     description: str = Form(""),
-    marker_pattern: str = Form(r"^V\d+$"),
     player_name: str = Form(""),
     pdf_file: UploadFile = File(...),
     user: User = Depends(get_current_user),
@@ -300,7 +296,6 @@ def create_standalone_map(
         name=clean_name,
         description=description.strip() or None,
         pdf_filename=stored_filename,
-        marker_pattern=marker_pattern.strip() or r"^V\d+$",
         created_by_id=user.id,
     )
     db.add(new_map)
@@ -396,6 +391,15 @@ def view_map(
     locations_count = db.execute(
         select(func.count(Location.id)).where(Location.map_id == map_obj.id)
     ).scalar() or 0
+    markers = db.execute(
+        select(Location)
+        .where(
+            Location.map_id == map_obj.id,
+            Location.x.is_not(None),
+            Location.y.is_not(None),
+        )
+        .order_by(Location.location_id.asc())
+    ).scalars().all()
 
     return templates.TemplateResponse(
         request,
@@ -409,6 +413,11 @@ def view_map(
             "pending_map_invites": pending_map_invites,
             "gm_campaigns": gm_campaigns,
             "locations_count": locations_count,
+            "markers": [
+                {"record_id": marker.id, "marker_id": marker.location_id, "x": marker.x, "y": marker.y}
+                for marker in markers
+            ] if map_obj.markers_configured or effective_role == ROLE_GAMEMASTER else [],
+            "map_ready": map_obj.markers_configured,
         },
     )
 
@@ -418,7 +427,9 @@ def get_map_pdf(
     request: Request,
     map_and_role: tuple[Map, str] = Depends(require_map_member),
 ):
-    map_obj, _ = map_and_role
+    map_obj, effective_role = map_and_role
+    if not map_obj.markers_configured and effective_role != ROLE_GAMEMASTER:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This map is not available yet.")
     upload_path = os.path.join(request.app.state.upload_folder, map_obj.pdf_filename)
     docs_path = os.path.join(request.app.state.documents_folder, map_obj.pdf_filename)
 
@@ -430,18 +441,138 @@ def get_map_pdf(
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Map PDF file not found.")
 
 
-@router.get("/maps/{map_id}/locations/{name}", name="get_location")
+@router.post("/maps/{map_id}/markers", name="save_markers")
+async def save_markers(
+    request: Request,
+    map_obj: Map = Depends(require_map_gm),
+    db: Session = Depends(get_db),
+):
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON payload.")
+
+    if not isinstance(payload, list) or not payload:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Add at least one marker.")
+
+    marker_ids = set()
+    record_ids = set()
+    validated = []
+    for item in payload:
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid marker data.")
+        marker_id = item.get("marker_id")
+        record_id = item.get("record_id")
+        x = item.get("x")
+        y = item.get("y")
+        if isinstance(marker_id, bool) or not isinstance(marker_id, int) or marker_id < 1:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Marker IDs must be positive integers.")
+        if marker_id in marker_ids:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Marker IDs must be unique.")
+        if record_id is not None and (isinstance(record_id, bool) or not isinstance(record_id, int) or record_id < 1):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid marker record.")
+        if record_id is not None and record_id in record_ids:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Marker records must be unique.")
+        if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in (x, y)):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Marker coordinates must be numbers.")
+        if not math.isfinite(x) or not math.isfinite(y) or not (0 <= x <= 1 and 0 <= y <= 1):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Marker coordinates must be between 0 and 1.")
+        marker_ids.add(marker_id)
+        if record_id is not None:
+            record_ids.add(record_id)
+        validated.append({"record_id": record_id, "marker_id": marker_id, "x": float(x), "y": float(y)})
+
+    all_locations = db.execute(select(Location).where(Location.map_id == map_obj.id)).scalars().all()
+    placed_locations = {location.id: location for location in all_locations if location.x is not None and location.y is not None}
+    all_locations_by_id = {location.id: location for location in all_locations}
+    legacy_locations_by_marker_id = {
+        location.location_id: location
+        for location in all_locations
+        if location.x is None or location.y is None
+    }
+    legacy_location_record_ids = {location.id for location in legacy_locations_by_marker_id.values()}
+    for marker in validated:
+        if marker["record_id"] is None and marker["marker_id"] in legacy_locations_by_marker_id:
+            legacy_location = legacy_locations_by_marker_id[marker["marker_id"]]
+            marker["record_id"] = legacy_location.id
+            record_ids.add(legacy_location.id)
+    if not record_ids.issubset(all_locations_by_id):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="A marker does not belong to this map.")
+    retained_record_ids = record_ids
+    unplaced_legacy_ids = {
+        location.location_id
+        for location in legacy_locations_by_marker_id.values()
+        if location.id not in retained_record_ids
+    }
+    if marker_ids.intersection(unplaced_legacy_ids):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A marker ID is already used by an unplaced location.")
+
+    for record_id, location in placed_locations.items():
+        if record_id not in retained_record_ids:
+            db.delete(location)
+        else:
+            location.location_id = -location.id
+    for marker in validated:
+        location = all_locations_by_id.get(marker["record_id"])
+        if location is not None and location.id not in placed_locations:
+            location.location_id = -location.id
+    db.flush()
+
+    saved_markers = []
+    for marker in validated:
+        location = all_locations_by_id.get(marker["record_id"]) if marker["record_id"] is not None else None
+        if location is None:
+            location = Location(
+                map_id=map_obj.id,
+                location_id=marker["marker_id"],
+                name=f"Marker {marker['marker_id']}",
+                description=None,
+                notes=None,
+            )
+            db.add(location)
+        else:
+            previous_marker_id = location.location_id
+            location.location_id = marker["marker_id"]
+            if location.id not in legacy_location_record_ids and location.name == f"Marker {previous_marker_id}":
+                location.name = f"Marker {marker['marker_id']}"
+        location.x = marker["x"]
+        location.y = marker["y"]
+        saved_markers.append(location)
+
+    map_obj.markers_configured = True
+    db.commit()
+    return JSONResponse(
+        {
+            "markers": [
+                {"record_id": marker.id, "marker_id": marker.location_id, "x": marker.x, "y": marker.y}
+                for marker in saved_markers
+            ],
+            "markers_configured": map_obj.markers_configured,
+        }
+    )
+
+
+@router.get("/maps/{map_id}/locations/{marker_id}", name="get_location")
 def get_location(
     request: Request,
-    name: str,
+    marker_id: int,
     map_and_role: tuple[Map, str] = Depends(require_map_member),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     map_obj, effective_role = map_and_role
-    clean_name = name.strip()
-    marker_id = parse_marker_id(clean_name, map_obj.marker_pattern)
-    location = find_location_for_map(db, map_obj, clean_name, marker_id)
+    if not map_obj.markers_configured and effective_role != ROLE_GAMEMASTER:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This map is not available yet.")
+    location = db.execute(
+        select(Location).where(
+            Location.map_id == map_obj.id,
+            Location.location_id == marker_id,
+            Location.x.is_not(None),
+            Location.y.is_not(None),
+        )
+    ).scalar_one_or_none()
+    if location is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Marker not found.")
 
     return templates.TemplateResponse(
         request,
@@ -450,16 +581,16 @@ def get_location(
             "current_user": user,
             "map_obj": map_obj,
             "location": location,
-            "label": clean_name,
+            "label": str(marker_id),
             "current_role": effective_role,
         },
     )
 
 
-@router.post("/maps/{map_id}/locations/{name}/save", name="save_location")
+@router.post("/maps/{map_id}/locations/{marker_id}/save", name="save_location")
 def save_location(
     request: Request,
-    name: str,
+    marker_id: int,
     loc_name: str = Form("", alias="name"),
     description: str = Form(""),
     notes: Optional[str] = Form(None),
@@ -468,37 +599,25 @@ def save_location(
     db: Session = Depends(get_db),
 ):
     map_obj, effective_role = map_and_role
-    clean_name = name.strip()
-    new_name = loc_name.strip() or clean_name
+    if not map_obj.markers_configured and effective_role != ROLE_GAMEMASTER:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This map is not available yet.")
+    new_name = loc_name.strip() or f"Marker {marker_id}"
     clean_desc = description.strip()
-    marker_id = parse_marker_id(clean_name, map_obj.marker_pattern)
-
-    location = find_location_for_map(db, map_obj, clean_name, marker_id)
-
-    if location:
-        location.name = new_name
-        location.description = clean_desc
-        # Only Gamemasters can update notes. Players preserve existing notes untouched.
-        if effective_role == ROLE_GAMEMASTER and notes is not None:
-            location.notes = notes.strip()
-    else:
-        if marker_id is not None:
-            assigned_id = marker_id
-        else:
-            max_id_stmt = select(func.max(Location.location_id)).where(Location.map_id == map_obj.id)
-            max_id = db.execute(max_id_stmt).scalar() or 0
-            assigned_id = max_id + 1
-
-        saved_notes = notes.strip() if (effective_role == ROLE_GAMEMASTER and notes is not None) else None
-
-        location = Location(
-            map_id=map_obj.id,
-            location_id=assigned_id,
-            name=new_name,
-            description=clean_desc,
-            notes=saved_notes,
+    location = db.execute(
+        select(Location).where(
+            Location.map_id == map_obj.id,
+            Location.location_id == marker_id,
+            Location.x.is_not(None),
+            Location.y.is_not(None),
         )
-        db.add(location)
+    ).scalar_one_or_none()
+    if location is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Marker not found.")
+
+    location.name = new_name
+    location.description = clean_desc
+    if effective_role == ROLE_GAMEMASTER and notes is not None:
+        location.notes = notes.strip()
 
     db.commit()
     db.refresh(location)
@@ -509,7 +628,7 @@ def save_location(
             "current_user": user,
             "map_obj": map_obj,
             "location": location,
-            "label": clean_name,
+            "label": str(marker_id),
             "current_role": effective_role,
         },
     )
@@ -520,24 +639,63 @@ def invite_to_campaign(
     request: Request,
     identifier: str = Form(""),
     player_name: str = Form(""),
-    role: str = Form(ROLE_PLAYER),
     campaign: Campaign = Depends(require_campaign_gm),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    clean_role = role.strip().lower()
-    if clean_role not in VALID_ROLES:
-        clean_role = ROLE_PLAYER
-
     ok, msg = invite_user_to_campaign(
         db,
         campaign,
         identifier.strip(),
         user.id,
-        role=clean_role,
         player_name=player_name.strip() or None,
     )
     flash(request, msg, "success" if ok else "error")
+    return RedirectResponse(
+        url=request.url_for("campaign_detail", campaign_id=campaign.id),
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@router.post(
+    "/campaigns/{campaign_id}/members/{membership_id}/transfer-ownership",
+    name="transfer_campaign_ownership",
+)
+def transfer_campaign_ownership(
+    request: Request,
+    membership_id: int,
+    user: User = Depends(get_current_user),
+    campaign: Campaign = Depends(require_campaign_gm),
+    db: Session = Depends(get_db),
+):
+    target = db.get(CampaignMembership, membership_id)
+    if target is None or target.campaign_id != campaign.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+
+    if target.status != STATUS_ACTIVE or target.role != ROLE_PLAYER or target.user_id == user.id:
+        flash(request, "Ownership can only be transferred to an active campaign player.", "error")
+        return RedirectResponse(
+            url=request.url_for("campaign_detail", campaign_id=campaign.id),
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    active_gamemasters = db.execute(
+        select(CampaignMembership).where(
+            CampaignMembership.campaign_id == campaign.id,
+            CampaignMembership.status == STATUS_ACTIVE,
+            CampaignMembership.role == ROLE_GAMEMASTER,
+        )
+    ).scalars().all()
+    for membership in active_gamemasters:
+        membership.role = ROLE_PLAYER
+
+    target.role = ROLE_GAMEMASTER
+    db.commit()
+    flash(
+        request,
+        f'Campaign ownership transferred to {target.user.username}. You are now a player.',
+        "success",
+    )
     return RedirectResponse(
         url=request.url_for("campaign_detail", campaign_id=campaign.id),
         status_code=status.HTTP_303_SEE_OTHER,
@@ -592,6 +750,7 @@ def respond_campaign_invite(
     custom_name = player_name.strip()
     if clean_action == "accept":
         membership.status = STATUS_ACTIVE
+        membership.role = ROLE_PLAYER
         if custom_name:
             membership.player_name = custom_name
         db.commit()

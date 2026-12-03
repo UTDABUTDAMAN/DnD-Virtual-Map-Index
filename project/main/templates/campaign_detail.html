@@ -85,6 +85,19 @@
             flex-direction: column;
             gap: 8px;
         }
+        .map-thumbnail {
+            width: 100%;
+            aspect-ratio: 16 / 9;
+            display: grid;
+            place-items: center;
+            overflow: hidden;
+            background: #101319;
+            border: 1px solid var(--border-color);
+            color: var(--text-secondary);
+            font-size: 0.78rem;
+        }
+        .map-thumbnail canvas { display: none; max-width: 100%; max-height: 100%; object-fit: contain; }
+        .map-thumbnail.loaded canvas { display: block; }
         .card h4 { color: var(--text-primary); font-size: 1rem; }
         .meta { font-size: 0.8rem; color: var(--text-secondary); }
         .form-group { margin-bottom: 12px; }
@@ -152,6 +165,10 @@
                         <div class="cards">
                             {% for m in maps %}
                                 <div class="card">
+                                    <div class="map-thumbnail" {% if m.markers_configured or current_role == 'gamemaster' %}data-pdf-url="{{ url_for('get_map_pdf', map_id=m.id) }}"{% else %}data-placeholder="Map in preparation"{% endif %}>
+                                        <canvas aria-label="Preview of {{ m.name }}"></canvas>
+                                        <span>{{ 'Loading preview...' if m.markers_configured or current_role == 'gamemaster' else 'Map in preparation' }}</span>
+                                    </div>
                                     <h4>{{ m.name }}</h4>
                                     <p class="meta">{{ m.description or 'No description.' }}</p>
                                     <p class="meta">{{ m.locations|length }} recorded location(s)</p>
@@ -181,10 +198,6 @@
                         <div class="form-group">
                             <label for="camp-map-pdf">PDF File</label>
                             <input type="file" id="camp-map-pdf" name="pdf_file" class="form-control" accept="application/pdf,.pdf" required>
-                        </div>
-                        <div class="form-group">
-                            <label for="camp-map-pattern">Marker Pattern (Regex)</label>
-                            <input type="text" id="camp-map-pattern" name="marker_pattern" class="form-control" value="^V\d+$">
                         </div>
                         <button type="submit" class="btn btn-gold">Create Map</button>
                     </form>
@@ -225,6 +238,11 @@
                                     {{ 'GM' if member.role == 'gamemaster' else 'Player' }}
                                 </span>
                                 {% if current_role == 'gamemaster' and member.user_id != current_user.id %}
+                                    {% if member.role == 'player' %}
+                                    <form method="POST" action="{{ url_for('transfer_campaign_ownership', campaign_id=campaign.id, membership_id=member.id) }}" onsubmit="return confirm('Are you sure you want to transfer campaign ownership? This player will become the Game Master, and you will become a player and lose Game Master permissions.')">
+                                        <button type="submit" class="btn">Transfer Ownership</button>
+                                    </form>
+                                    {% endif %}
                                     <form method="POST" action="{{ url_for('remove_campaign_member', campaign_id=campaign.id, membership_id=member.id) }}">
                                         <button type="submit" class="btn btn-danger">Remove</button>
                                     </form>
@@ -257,13 +275,6 @@
                             <label for="invite-player-name">Campaign Player Name (optional)</label>
                             <input type="text" id="invite-player-name" name="player_name" class="form-control" placeholder="Character or alias (need not be unique)">
                         </div>
-                        <div class="form-group">
-                            <label for="invite-role">Role</label>
-                            <select id="invite-role" name="role" class="form-control">
-                                <option value="player">Player</option>
-                                <option value="gamemaster">Game Master</option>
-                            </select>
-                        </div>
                         <button type="submit" class="btn btn-gold" style="width: 100%;">Send Invitation</button>
                     </form>
 
@@ -273,7 +284,7 @@
                             <div class="member-row">
                                 <div>
                                     <strong>{{ inv.player_name }}</strong>
-                                    <div class="meta">@{{ inv.user.username }} ({{ inv.role }})</div>
+                                    <div class="meta">@{{ inv.user.username }} (Player)</div>
                                 </div>
                                 <form method="POST" action="{{ url_for('remove_campaign_member', campaign_id=campaign.id, membership_id=inv.id) }}">
                                     <button type="submit" class="btn btn-danger">Cancel</button>
@@ -286,5 +297,6 @@
             </div>
         </div>
     </div>
+    <script type="module" src="{{ url_for('static', path='js/map-thumbnails.js') }}"></script>
 </body>
 </html>
