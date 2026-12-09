@@ -135,6 +135,11 @@
         </div>
         <div style="display: flex; align-items: center; gap: 10px;">
             {% if current_role == 'gamemaster' %}
+                <form method="POST" action="{{ url_for('toggle_campaign_player_pins', campaign_id=campaign.id) }}" style="margin: 0;">
+                    <button type="submit" class="btn" title="Toggle player pin editing for all maps in this campaign">
+                        Campaign Pins: {{ 'ON' if campaign.allow_player_pins else 'OFF' }}
+                    </button>
+                </form>
                 <form method="POST" action="{{ url_for('delete_campaign', campaign_id=campaign.id) }}" onsubmit="return confirm('Delete this campaign and all its maps? This cannot be undone.');" style="margin: 0;">
                     <button type="submit" class="btn btn-danger">Delete Campaign</button>
                 </form>

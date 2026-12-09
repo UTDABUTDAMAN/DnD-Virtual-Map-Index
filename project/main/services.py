@@ -138,6 +138,19 @@ def get_effective_map_role(db: Session, user_id: int, map_obj: Map) -> Optional[
     return max(roles, key=lambda r: ROLE_RANK.get(r, 0))
 
 
+def player_pins_enabled(db: Session, map_obj: Map) -> bool:
+    """Return whether players may modify pins under both campaign and map settings."""
+    if db.get_bind().dialect.name == 'postgresql':
+        return bool(db.execute(select(func.app_player_pins_enabled(map_obj.id))).scalar_one())
+
+    if not map_obj.allow_player_pins:
+        return False
+    if map_obj.campaign_id is None:
+        return True
+    campaign = db.get(Campaign, map_obj.campaign_id)
+    return bool(campaign and campaign.allow_player_pins)
+
+
 def get_effective_player_name(db: Session, user: User, map_obj: Map) -> str:
     """Return the user's non-unique display/player name for this map context."""
     map_mem = get_map_membership(db, user.id, map_obj.id)

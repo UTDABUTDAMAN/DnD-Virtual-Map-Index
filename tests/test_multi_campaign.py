@@ -619,8 +619,31 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
         self.assertEqual([(m["location_id"], m["name"]) for m in markers], [(1, "Gate"), (2, "Keep")])
         self.logout()
 
-        # Alice toggles allow_player_pins OFF -> Bob gets 403 on save/delete
+        # A campaign-wide disable blocks pin edits across all of its maps.
         self.login("alice")
+        res = self.client.post(f"/campaigns/{camp_id}/settings/player-pins")
+        self.assertEqual(res.status_code, 200)
+        self.logout()
+
+        self.login("bob")
+        self.assertEqual(self.client.post(f"/campaigns/{camp_id}/settings/player-pins").status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                f"/maps/{map_id}/markers/save",
+                json={"markers": [{"location_id": 3, "x_pct": 70.0, "y_pct": 80.0}]},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(self.client.delete(f"/maps/{map_id}/locations/1").status_code, 403)
+        self.assertEqual(
+            self.client.post(f"/maps/{map_id}/locations/1/save", data={"name": "Changed"}).status_code,
+            403,
+        )
+        self.logout()
+
+        # Re-enable the campaign; the per-map setting can still disable this map.
+        self.login("alice")
+        self.client.post(f"/campaigns/{camp_id}/settings/player-pins")
         self.client.post(f"/maps/{map_id}/settings/player-pins")
         self.logout()
 

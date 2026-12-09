@@ -47,6 +47,7 @@ from project.main.services import (
     delete_campaign_and_assets,
     reindex_locations_after_delete,
     get_effective_map_role,
+    player_pins_enabled,
 )
 
 router = APIRouter()
@@ -249,6 +250,22 @@ def campaign_detail(
     )
 
 
+@router.post("/campaigns/{campaign_id}/settings/player-pins", name="toggle_campaign_player_pins")
+def toggle_campaign_player_pins(
+    request: Request,
+    campaign: Campaign = Depends(require_campaign_gm),
+    db: Session = Depends(get_db),
+):
+    campaign.allow_player_pins = not campaign.allow_player_pins
+    db.commit()
+    state_label = "enabled" if campaign.allow_player_pins else "disabled"
+    flash(request, f"Player pin editing {state_label} for all maps in this campaign.", "info")
+    return RedirectResponse(
+        url=request.url_for("campaign_detail", campaign_id=campaign.id),
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
 @router.post("/campaigns/{campaign_id}/maps/create", name="create_campaign_map")
 def create_campaign_map(
     request: Request,
@@ -392,6 +409,7 @@ def view_map(
     db: Session = Depends(get_db),
 ):
     map_obj, effective_role = map_and_role
+    can_players_modify_pins = player_pins_enabled(db, map_obj)
     active_members = get_active_members_for_map(db, map_obj)
 
     pending_map_invites = []
@@ -459,6 +477,7 @@ def view_map(
             "current_user": user,
             "map_obj": map_obj,
             "current_role": effective_role,
+            "player_pins_enabled": can_players_modify_pins,
             "player_name": get_effective_player_name(db, user, map_obj),
             "active_members": active_members,
             "standalone_map_members": standalone_map_members,
@@ -640,6 +659,7 @@ def get_location(
     map_obj, effective_role = map_and_role
     if not map_obj.markers_configured and effective_role != ROLE_GAMEMASTER:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This map is not available yet.")
+    can_players_modify_pins = player_pins_enabled(db, map_obj)
     location = db.execute(
         select(Location).where(
             Location.map_id == map_obj.id,
@@ -664,6 +684,7 @@ def get_location(
             "location": location,
             "label": str(marker_id),
             "current_role": effective_role,
+            "player_pins_enabled": can_players_modify_pins,
             "location_notes": location_notes,
         },
     )
@@ -683,6 +704,8 @@ def save_location(
     map_obj, effective_role = map_and_role
     if not map_obj.markers_configured and effective_role != ROLE_GAMEMASTER:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This map is not available yet.")
+    if effective_role != ROLE_GAMEMASTER and not player_pins_enabled(db, map_obj):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="The Game Master has disabled player pin editing.")
     new_name = loc_name.strip() or f"Marker {marker_id}"
     clean_desc = description.strip()
     location = db.execute(
@@ -722,6 +745,7 @@ def save_location(
             "location": location,
             "label": str(marker_id),
             "current_role": effective_role,
+            "player_pins_enabled": effective_role == ROLE_GAMEMASTER or player_pins_enabled(db, map_obj),
             "location_notes": location_notes,
         },
     )
@@ -1175,10 +1199,10 @@ def save_markers(
     db: Session = Depends(get_db),
 ):
     map_obj, effective_role = map_and_role
-    if effective_role != ROLE_GAMEMASTER and not map_obj.allow_player_pins:
+    if effective_role != ROLE_GAMEMASTER and not player_pins_enabled(db, map_obj):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="The Game Master has disabled player pin creation on this map.",
+            detail="The Game Master has disabled player pin editing.",
         )
 
     for item in body.markers:
@@ -1220,10 +1244,10 @@ def delete_marker(
     db: Session = Depends(get_db),
 ):
     map_obj, effective_role = map_and_role
-    if effective_role != ROLE_GAMEMASTER and not map_obj.allow_player_pins:
+    if effective_role != ROLE_GAMEMASTER and not player_pins_enabled(db, map_obj):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="The Game Master has disabled player pin deletion on this map.",
+            detail="The Game Master has disabled player pin editing.",
         )
 
     loc = db.execute(

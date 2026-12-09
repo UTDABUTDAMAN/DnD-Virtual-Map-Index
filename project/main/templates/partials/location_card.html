@@ -5,8 +5,8 @@
                 Recorded Location
             </span>
             <div style="display: flex; gap: 6px; align-items: center;">
-                <button id="toggle-edit-btn" class="btn" style="padding: 3px 8px; font-size: 0.75rem;">Edit</button>
-                {% if current_role == 'gamemaster' or map_obj.allow_player_pins %}
+                {% if current_role == 'gamemaster' or player_pins_enabled %}
+                    <button id="toggle-edit-btn" class="btn" style="padding: 3px 8px; font-size: 0.75rem;">Edit</button>
                     <button type="button" class="btn logout-btn" style="padding: 3px 8px; font-size: 0.75rem;" onclick="window.deleteSelectedMarker && window.deleteSelectedMarker({{ location.location_id }})">Delete</button>
                 {% endif %}
             </div>

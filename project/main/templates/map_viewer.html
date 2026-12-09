@@ -233,14 +233,14 @@
             </span>
         </div>
         <div class="toolbar">
-            {% if current_role == 'gamemaster' or map_obj.allow_player_pins %}
+            {% if current_role == 'gamemaster' or player_pins_enabled %}
                 <button id="add-pin-btn" class="btn" title="Click PDF to place an ordinal marker">+ Add Pin</button>
                 <button id="save-markers-btn" class="btn btn-gold" title="Save placed markers to map">Save Markers</button>
             {% endif %}
             {% if current_role == 'gamemaster' %}
                 <form method="POST" action="{{ url_for('toggle_player_pins', map_id=map_obj.id) }}" style="margin:0;">
-                    <button type="submit" class="btn" title="Toggle whether players can add/delete pins">
-                        Player Pins: {{ 'ON' if map_obj.allow_player_pins else 'OFF' }}
+                    <button type="submit" class="btn" title="Toggle player pin editing for this map">
+                        Map Pins: {{ 'ON' if map_obj.allow_player_pins else 'OFF' }}
                     </button>
                 </form>
                 <form method="POST" action="{{ url_for('delete_map', map_id=map_obj.id) }}" onsubmit="return confirm('Delete this map and all its locations?');" style="margin:0;">
@@ -698,7 +698,7 @@
         const pinLayer = document.getElementById('pin-layer');
         const addPinBtn = document.getElementById('add-pin-btn');
         const saveMarkersBtn = document.getElementById('save-markers-btn');
-        const canEditPins = {{ 'true' if (current_role == 'gamemaster' or map_obj.allow_player_pins) else 'false' }};
+        const canEditPins = {{ 'true' if (current_role == 'gamemaster' or player_pins_enabled) else 'false' }};
         let markersData = {{ markers_json|tojson }};
         let addPinMode = false;
         let selectedPinLocationId = null;

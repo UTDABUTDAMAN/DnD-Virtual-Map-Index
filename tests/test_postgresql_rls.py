@@ -192,6 +192,33 @@ class PostgreSQLRlsTestCase(unittest.TestCase):
         self.cursor.execute('SELECT role FROM campaign_membership WHERE id = %s', (self.player_membership_id,))
         self.assertEqual(self.cursor.fetchone()[0], 'gamemaster')
 
+    def test_only_gms_can_change_player_pin_settings(self):
+        self.set_user_context(self.gm_id)
+        self.cursor.execute(
+            'UPDATE campaign SET allow_player_pins = FALSE WHERE id = %s',
+            (self.campaign_id,),
+        )
+        self.assertEqual(self.cursor.rowcount, 1)
+        self.cursor.execute(
+            'UPDATE map SET allow_player_pins = FALSE WHERE id = %s',
+            (self.shared_map_id,),
+        )
+        self.assertEqual(self.cursor.rowcount, 1)
+        self.cursor.execute('SELECT public.app_player_pins_enabled(%s)', (self.shared_map_id,))
+        self.assertFalse(self.cursor.fetchone()[0])
+
+        self.set_user_context(self.player_id)
+        self.cursor.execute(
+            'UPDATE campaign SET allow_player_pins = TRUE WHERE id = %s',
+            (self.campaign_id,),
+        )
+        self.assertEqual(self.cursor.rowcount, 0)
+        self.cursor.execute(
+            'UPDATE map SET allow_player_pins = TRUE WHERE id = %s',
+            (self.shared_map_id,),
+        )
+        self.assertEqual(self.cursor.rowcount, 0)
+
     def test_allowed_player_delete_compacts_marker_ids(self):
         self.set_user_context(self.gm_id)
         self.cursor.execute(
