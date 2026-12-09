@@ -192,6 +192,26 @@ class PostgreSQLRlsTestCase(unittest.TestCase):
         self.cursor.execute('SELECT role FROM campaign_membership WHERE id = %s', (self.player_membership_id,))
         self.assertEqual(self.cursor.fetchone()[0], 'gamemaster')
 
+    def test_allowed_player_delete_compacts_marker_ids(self):
+        self.set_user_context(self.gm_id)
+        self.cursor.execute(
+            'INSERT INTO location (map_id, location_id, x, y, name, description) '
+            'VALUES (%s, 2, 0.3, 0.3, %s, NULL), (%s, 3, 0.4, 0.4, %s, NULL)',
+            (self.shared_map_id, 'Deleted Place', self.shared_map_id, 'Last Place'),
+        )
+
+        self.set_user_context(self.player_id)
+        self.cursor.execute(
+            'SELECT public.app_delete_location_and_reindex(%s, %s)',
+            (self.shared_map_id, 2),
+        )
+        self.assertTrue(self.cursor.fetchone()[0])
+        self.cursor.execute(
+            'SELECT location_id, name FROM location WHERE map_id = %s ORDER BY location_id',
+            (self.shared_map_id,),
+        )
+        self.assertEqual(self.cursor.fetchall(), [(1, 'Public Place'), (2, 'Last Place')])
+
 
 if __name__ == '__main__':
     unittest.main()

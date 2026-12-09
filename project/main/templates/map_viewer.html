@@ -183,6 +183,38 @@
             position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
             color: var(--accent-gold); font-size: 1.05rem; display: flex; flex-direction: column; align-items: center; gap: 12px; z-index: 20;
         }
+        #pin-layer { position: absolute; inset: 0; pointer-events: none; z-index: 4; }
+        .map-pin {
+            position: absolute;
+            transform: translate(-50%, -50%);
+            width: 26px; height: 26px;
+            border-radius: 50%;
+            background: var(--accent-gold);
+            color: #12151b;
+            border: 2px solid #12151b;
+            font-size: 0.76rem;
+            font-weight: 800;
+            display: flex; align-items: center; justify-content: center;
+            cursor: pointer;
+            pointer-events: auto;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.65);
+            transition: transform 0.12s ease, background 0.12s ease;
+        }
+        .map-pin:hover { transform: translate(-50%, -50%) scale(1.18); }
+        .map-pin.selected { background: #42b983; color: #0b0d11; outline: 2px solid #fff; z-index: 6; }
+        .add-pin-active #pdf-container { cursor: crosshair; }
+        .online-bar {
+            background: #171a23;
+            border-bottom: 1px solid var(--border-color);
+            padding: 6px 20px;
+            display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+            font-size: 0.78rem; color: var(--text-secondary);
+        }
+        .online-pill {
+            display: inline-flex; align-items: center; gap: 5px;
+            padding: 2px 8px; border-radius: 12px; font-weight: 600; font-size: 0.74rem;
+        }
+        .online-dot { width: 7px; height: 7px; border-radius: 50%; background: #42b983; display: inline-block; }
         .spinner { width: 34px; height: 34px; border: 3px solid rgba(229, 169, 60, 0.2); border-top-color: var(--accent-gold); border-radius: 50%; animation: spin 0.8s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
     </style>
@@ -201,6 +233,20 @@
             </span>
         </div>
         <div class="toolbar">
+            {% if current_role == 'gamemaster' or map_obj.allow_player_pins %}
+                <button id="add-pin-btn" class="btn" title="Click PDF to place an ordinal marker">+ Add Pin</button>
+                <button id="save-markers-btn" class="btn btn-gold" title="Save placed markers to map">Save Markers</button>
+            {% endif %}
+            {% if current_role == 'gamemaster' %}
+                <form method="POST" action="{{ url_for('toggle_player_pins', map_id=map_obj.id) }}" style="margin:0;">
+                    <button type="submit" class="btn" title="Toggle whether players can add/delete pins">
+                        Player Pins: {{ 'ON' if map_obj.allow_player_pins else 'OFF' }}
+                    </button>
+                </form>
+                <form method="POST" action="{{ url_for('delete_map', map_id=map_obj.id) }}" onsubmit="return confirm('Delete this map and all its locations?');" style="margin:0;">
+                    <button type="submit" class="btn logout-btn">Delete Map</button>
+                </form>
+            {% endif %}
             {% if map_ready or current_role == 'gamemaster' %}
                 <button id="toggle-halos-btn" class="btn">Halos: ON</button>
                 <button id="zoom-out-btn" class="btn">&minus;</button>
@@ -212,6 +258,11 @@
         </div>
     </header>
 
+    <div class="online-bar" id="online-bar">
+        <span><span class="online-dot"></span> Online on this map:</span>
+        <span id="online-users-list" class="meta">Connecting...</span>
+    </div>
+
     <div class="workspace">
         <div class="map-viewport" id="map-viewport">
             {% if map_ready or current_role == 'gamemaster' %}
@@ -222,6 +273,7 @@
                 <div id="pdf-container" style="display: none;">
                     <canvas id="pdf-canvas"></canvas>
                     <div id="marker-layer"></div>
+                    <div id="pin-layer"></div>
                 </div>
             {% else %}
                 <div class="map-unavailable">
@@ -288,6 +340,19 @@
                                 </span>
                             </div>
                         {% endfor %}
+                        {% if not map_obj.campaign and current_role == 'gamemaster' and standalone_map_members %}
+                            <div class="section-label" style="margin-top: 14px;">Manage Standalone Members</div>
+                            {% for sm in standalone_map_members %}
+                                {% if sm.user_id != current_user.id %}
+                                    <div class="member-row">
+                                        <span class="meta">{{ sm.player_name }} (@{{ sm.user.username }})</span>
+                                        <form method="POST" action="{{ url_for('remove_map_member', map_id=map_obj.id, membership_id=sm.id) }}">
+                                            <button type="submit" class="btn logout-btn" style="padding: 3px 8px; font-size: 0.75rem;">Remove</button>
+                                        </form>
+                                    </div>
+                                {% endif %}
+                            {% endfor %}
+                        {% endif %}
                     {% else %}
                         <p class="meta">No active members yet.</p>
                     {% endif %}
@@ -628,7 +693,154 @@
         });
 
         loadPdf();
+
+        // --- Ordinal PDF Pin Overlay, Save Markers & Delete Marker ---
+        const pinLayer = document.getElementById('pin-layer');
+        const addPinBtn = document.getElementById('add-pin-btn');
+        const saveMarkersBtn = document.getElementById('save-markers-btn');
+        const canEditPins = {{ 'true' if (current_role == 'gamemaster' or map_obj.allow_player_pins) else 'false' }};
+        let markersData = {{ markers_json|tojson }};
+        let addPinMode = false;
+        let selectedPinLocationId = null;
+
+        function clearLocationCardPlaceholder() {
+            selectedPinLocationId = null;
+            renderPins();
+            panelContent.innerHTML = `
+                <div class="placeholder-state">
+                    <span class="placeholder-icon">🗺️</span>
+                    <p><strong>{{ map_obj.name }}</strong></p>
+                    <p>Click a marker on the PDF map to view or record its location details.</p>
+                </div>
+            `;
+        }
+
+        function renderPins() {
+            if (!pinLayer) return;
+            pinLayer.innerHTML = '';
+            markersData.forEach(m => {
+                if (m.x_pct == null || m.y_pct == null) return;
+                const pin = document.createElement('div');
+                pin.className = 'map-pin' + (selectedPinLocationId === m.location_id ? ' selected' : '');
+                pin.style.left = `${m.x_pct}%`;
+                pin.style.top = `${m.y_pct}%`;
+                pin.textContent = m.location_id;
+                pin.title = m.name ? `${m.location_id}: ${m.name}` : `Location ${m.location_id}`;
+                pin.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    selectedPinLocationId = m.location_id;
+                    renderPins();
+                    window.switchTab('location');
+                    displayLocationDetails(String(m.location_id));
+                });
+                pinLayer.appendChild(pin);
+            });
+        }
+
+        if (addPinBtn) {
+            addPinBtn.addEventListener('click', () => {
+                addPinMode = !addPinMode;
+                document.body.classList.toggle('add-pin-active', addPinMode);
+                addPinBtn.textContent = addPinMode ? 'Cancel Pin' : '+ Add Pin';
+            });
+        }
+
+        if (pdfContainer) {
+            pdfContainer.addEventListener('click', (e) => {
+                if (!addPinMode || !canEditPins) return;
+                if (e.target.closest('.map-pin')) return;
+                const rect = pdfContainer.getBoundingClientRect();
+                const x_pct = Number((((e.clientX - rect.left) / rect.width) * 100).toFixed(2));
+                const y_pct = Number((((e.clientY - rect.top) / rect.height) * 100).toFixed(2));
+                const nextId = markersData.reduce((mx, m) => Math.max(mx, m.location_id || 0), 0) + 1;
+                markersData.push({
+                    location_id: nextId,
+                    name: `Location ${nextId}`,
+                    description: '',
+                    x_pct,
+                    y_pct,
+                });
+                selectedPinLocationId = nextId;
+                addPinMode = false;
+                document.body.classList.remove('add-pin-active');
+                if (addPinBtn) addPinBtn.textContent = '+ Add Pin';
+                renderPins();
+            });
+        }
+
+        if (saveMarkersBtn) {
+            saveMarkersBtn.addEventListener('click', async () => {
+                try {
+                    const res = await fetch(`/maps/${mapId}/markers/save`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ markers: markersData }),
+                    });
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    const data = await res.json();
+                    markersData = data.markers || [];
+                    renderPins();
+                    if (selectedPinLocationId !== null) {
+                        displayLocationDetails(String(selectedPinLocationId));
+                    }
+                } catch (err) {
+                    alert('Failed to save markers: ' + err.message);
+                }
+            });
+        }
+
+        window.deleteSelectedMarker = async function(locationId) {
+            if (!canEditPins) return;
+            if (!confirm(`Are you sure you want to delete marker #${locationId}?`)) return;
+            try {
+                const res = await fetch(`/maps/${mapId}/locations/${locationId}`, { method: 'DELETE' });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const data = await res.json();
+                markersData = data.markers || [];
+                clearLocationCardPlaceholder();
+            } catch (err) {
+                alert('Failed to delete marker: ' + err.message);
+            }
+        };
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key !== 'Delete' || selectedPinLocationId === null || !canEditPins) return;
+            const tag = (document.activeElement && document.activeElement.tagName) || '';
+            if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+            window.deleteSelectedMarker(selectedPinLocationId);
+        });
+
+        renderPins();
     </script>
     {% endif %}
+
+    <script>
+        (function connectPresence() {
+            const listEl = document.getElementById('online-users-list');
+            if (!listEl) return;
+            const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const ws = new WebSocket(`${proto}//${location.host}/ws/maps/{{ map_obj.id }}`);
+            ws.onmessage = (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    if (data.type !== 'presence') return;
+                    if (!data.users || data.users.length === 0) {
+                        listEl.textContent = 'Just you';
+                        return;
+                    }
+                    listEl.innerHTML = '';
+                    data.users.forEach(u => {
+                        const pill = document.createElement('span');
+                        pill.className = `online-pill ${u.role === 'gamemaster' ? 'gm-pill' : 'player-pill'}`;
+                        pill.textContent = `${u.player_name} (${u.role === 'gamemaster' ? 'GM' : 'Player'})`;
+                        listEl.appendChild(pill);
+                    });
+                } catch (_) {}
+            };
+            ws.onclose = () => {
+                listEl.textContent = 'Offline';
+            };
+        })();
+    </script>
 </body>
 </html>

@@ -2,13 +2,16 @@ import os
 import math
 from types import SimpleNamespace
 from typing import Optional
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from pydantic import BaseModel
 from sqlalchemy import select, func, text
 from sqlalchemy.orm import Session
 
-from project.database import get_db
+from project.config import settings
+from project.database import get_db, set_rls_user
 from project.templating import templates, flash
+from project.auth.security import decode_access_token
 from project.auth.dependencies import get_optional_user, get_current_user
 from project.main.dependencies import (
     require_campaign_member,
@@ -40,6 +43,10 @@ from project.main.services import (
     invite_user_to_campaign,
     invite_user_to_map,
     save_uploaded_pdf,
+    delete_map_and_assets,
+    delete_campaign_and_assets,
+    reindex_locations_after_delete,
+    get_effective_map_role,
 )
 
 router = APIRouter()
@@ -434,6 +441,17 @@ def view_map(
         .order_by(Location.location_id.asc())
     ).scalars().all()
 
+    standalone_map_members = []
+    if map_obj.campaign_id is None and effective_role == ROLE_GAMEMASTER:
+        standalone_map_members = db.execute(
+            select(MapMembership)
+            .where(
+                MapMembership.map_id == map_obj.id,
+                MapMembership.status == STATUS_ACTIVE,
+            )
+            .order_by(MapMembership.created_at.asc())
+        ).scalars().all()
+
     return templates.TemplateResponse(
         request,
         "map_viewer.html",
@@ -443,14 +461,16 @@ def view_map(
             "current_role": effective_role,
             "player_name": get_effective_player_name(db, user, map_obj),
             "active_members": active_members,
+            "standalone_map_members": standalone_map_members,
             "pending_map_invites": pending_map_invites,
             "gm_campaigns": gm_campaigns,
             "locations_count": locations_count,
+            "markers_json": _serialize_markers(db, map_obj.id),
             "markers": [
                 {"record_id": marker.id, "marker_id": marker.location_id, "x": marker.x, "y": marker.y}
                 for marker in markers
-            ] if map_obj.markers_configured or effective_role == ROLE_GAMEMASTER else [],
-            "map_ready": map_obj.markers_configured,
+            ],
+            "map_ready": True,
         },
     )
 
@@ -973,3 +993,262 @@ def remove_map_member(
         url=request.url_for("view_map", map_id=map_obj.id),
         status_code=status.HTTP_303_SEE_OTHER,
     )
+
+
+class MarkerPayload(BaseModel):
+    location_id: int
+    x_pct: Optional[float] = None
+    y_pct: Optional[float] = None
+    name: Optional[str] = None
+    description: Optional[str] = None
+
+
+class SaveMarkersRequest(BaseModel):
+    markers: list[MarkerPayload]
+
+
+class MapPresenceManager:
+    """In-memory WebSocket presence registry per map_id."""
+
+    def __init__(self):
+        self.active: dict[int, dict[WebSocket, dict]] = {}
+
+    async def connect(self, map_id: int, websocket: WebSocket, user_info: dict) -> None:
+        await websocket.accept()
+        self.active.setdefault(map_id, {})[websocket] = user_info
+        await self.broadcast(map_id)
+
+    async def disconnect(self, map_id: int, websocket: WebSocket) -> None:
+        conns = self.active.get(map_id)
+        if conns and websocket in conns:
+            conns.pop(websocket, None)
+            if not conns:
+                self.active.pop(map_id, None)
+        await self.broadcast(map_id)
+
+    def get_online_users(self, map_id: int) -> list[dict]:
+        conns = self.active.get(map_id, {})
+        unique: dict[int, dict] = {}
+        for info in conns.values():
+            unique[info["user_id"]] = info
+        return sorted(unique.values(), key=lambda u: (0 if u["role"] == ROLE_GAMEMASTER else 1, u["player_name"].lower()))
+
+    async def broadcast(self, map_id: int) -> None:
+        conns = self.active.get(map_id)
+        if not conns:
+            return
+        payload = {"type": "presence", "users": self.get_online_users(map_id)}
+        dead = []
+        for ws in list(conns.keys()):
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            conns.pop(ws, None)
+
+
+presence_manager = MapPresenceManager()
+
+
+@router.websocket("/ws/maps/{map_id}")
+async def map_presence_ws(
+    websocket: WebSocket,
+    map_id: int,
+    db: Session = Depends(get_db),
+):
+    token = websocket.cookies.get(settings.ACCESS_TOKEN_COOKIE_NAME) or websocket.query_params.get("token")
+    payload = decode_access_token(token) if token else None
+    if not payload or "sub" not in payload:
+        await websocket.close(code=1008)
+        return
+
+    try:
+        user_id = int(payload["sub"])
+    except (TypeError, ValueError):
+        await websocket.close(code=1008)
+        return
+
+    set_rls_user(db, user_id)
+    user = db.get(User, user_id)
+    map_obj = db.get(Map, map_id)
+    if user is None or map_obj is None:
+        await websocket.close(code=1008)
+        return
+
+    role = get_effective_map_role(db, user.id, map_obj)
+    if role is None:
+        await websocket.close(code=1008)
+        return
+
+    user_info = {
+        "user_id": user.id,
+        "player_name": get_effective_player_name(db, user, map_obj),
+        "role": role,
+    }
+    await presence_manager.connect(map_id, websocket, user_info)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        await presence_manager.disconnect(map_id, websocket)
+
+
+@router.post("/campaigns/{campaign_id}/delete", name="delete_campaign")
+def delete_campaign(
+    request: Request,
+    campaign: Campaign = Depends(require_campaign_gm),
+    db: Session = Depends(get_db),
+):
+    camp_name = campaign.name
+    delete_campaign_and_assets(db, campaign, request.app.state.upload_folder)
+    flash(request, f'Campaign "{camp_name}" deleted.', "info")
+    return RedirectResponse(url=request.url_for("dashboard"), status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/maps/{map_id}/delete", name="delete_map")
+def delete_map(
+    request: Request,
+    map_obj: Map = Depends(require_map_gm),
+    db: Session = Depends(get_db),
+):
+    campaign_id = map_obj.campaign_id
+    map_name = map_obj.name
+    delete_map_and_assets(db, map_obj, request.app.state.upload_folder)
+    flash(request, f'Map "{map_name}" deleted.', "info")
+    if campaign_id is not None:
+        return RedirectResponse(
+            url=request.url_for("campaign_detail", campaign_id=campaign_id),
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+    return RedirectResponse(url=request.url_for("dashboard"), status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/maps/{map_id}/settings/player-pins", name="toggle_player_pins")
+def toggle_player_pins(
+    request: Request,
+    map_obj: Map = Depends(require_map_gm),
+    db: Session = Depends(get_db),
+):
+    map_obj.allow_player_pins = not map_obj.allow_player_pins
+    db.commit()
+    state_label = "enabled" if map_obj.allow_player_pins else "disabled"
+    flash(request, f"Player pin creation/deletion {state_label}.", "info")
+    return RedirectResponse(
+        url=request.url_for("view_map", map_id=map_obj.id),
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+def _serialize_markers(db: Session, map_id: int) -> list[dict]:
+    locs = db.execute(
+        select(Location)
+        .where(Location.map_id == map_id)
+        .order_by(Location.location_id.asc())
+    ).scalars().all()
+    return [
+        {
+            "id": loc.id,
+            "location_id": loc.location_id,
+            "name": loc.name,
+            "description": loc.description or "",
+            "x_pct": loc.x_pct,
+            "y_pct": loc.y_pct,
+        }
+        for loc in locs
+    ]
+
+
+@router.get("/maps/{map_id}/markers", name="list_markers")
+def list_markers(
+    map_and_role: tuple[Map, str] = Depends(require_map_member),
+    db: Session = Depends(get_db),
+):
+    map_obj, _ = map_and_role
+    return JSONResponse({"markers": _serialize_markers(db, map_obj.id)})
+
+
+@router.post("/maps/{map_id}/markers/save", name="save_markers")
+def save_markers(
+    body: SaveMarkersRequest,
+    map_and_role: tuple[Map, str] = Depends(require_map_member),
+    db: Session = Depends(get_db),
+):
+    map_obj, effective_role = map_and_role
+    if effective_role != ROLE_GAMEMASTER and not map_obj.allow_player_pins:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The Game Master has disabled player pin creation on this map.",
+        )
+
+    for item in body.markers:
+        loc = db.execute(
+            select(Location).where(
+                Location.map_id == map_obj.id,
+                Location.location_id == item.location_id,
+            )
+        ).scalar_one_or_none()
+        if loc:
+            if item.x_pct is not None:
+                loc.x_pct = item.x_pct
+            if item.y_pct is not None:
+                loc.y_pct = item.y_pct
+            if item.name is not None and item.name.strip():
+                loc.name = item.name.strip()
+            if item.description is not None:
+                loc.description = item.description.strip()
+        else:
+            db.add(
+                Location(
+                    map_id=map_obj.id,
+                    location_id=item.location_id,
+                    x_pct=item.x_pct,
+                    y_pct=item.y_pct,
+                    name=(item.name or "").strip() or f"Location {item.location_id}",
+                    description=(item.description or "").strip() or None,
+                )
+            )
+
+    db.commit()
+    return JSONResponse({"ok": True, "markers": _serialize_markers(db, map_obj.id)})
+
+
+@router.delete("/maps/{map_id}/locations/{location_id}", name="delete_marker")
+def delete_marker(
+    location_id: int,
+    map_and_role: tuple[Map, str] = Depends(require_map_member),
+    db: Session = Depends(get_db),
+):
+    map_obj, effective_role = map_and_role
+    if effective_role != ROLE_GAMEMASTER and not map_obj.allow_player_pins:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The Game Master has disabled player pin deletion on this map.",
+        )
+
+    loc = db.execute(
+        select(Location).where(
+            Location.map_id == map_obj.id,
+            Location.location_id == location_id,
+        )
+    ).scalar_one_or_none()
+    if loc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Marker not found.")
+
+    if db.get_bind().dialect.name == "postgresql":
+        deleted = db.execute(
+            select(func.app_delete_location_and_reindex(map_obj.id, location_id))
+        ).scalar_one()
+        if not deleted:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Marker not found.")
+    else:
+        db.delete(loc)
+        db.flush()
+        reindex_locations_after_delete(db, map_obj.id)
+    db.commit()
+
+    return JSONResponse({
+        "ok": True,
+        "deleted_location_id": location_id,
+        "markers": _serialize_markers(db, map_obj.id),
+    })

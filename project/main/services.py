@@ -43,7 +43,9 @@ def find_user_by_identifier(db: Session, identifier: str) -> Optional[User]:
         )
         return db.execute(stmt).scalar_one_or_none()
     finally:
-        set_rls_auth_mode(db, None)
+        set_rls_auth_mode(db, 'off')
+
+
 
 
 def get_campaign_membership(db: Session, user_id: int, campaign_id: int) -> Optional[CampaignMembership]:
@@ -60,6 +62,51 @@ def get_map_membership(db: Session, user_id: int, map_id: int) -> Optional[MapMe
         MapMembership.user_id == user_id,
     )
     return db.execute(stmt).scalar_one_or_none()
+
+
+def delete_uploaded_pdf(pdf_filename: str, upload_folder: str) -> None:
+    """Remove an uploaded PDF from upload_folder if it exists."""
+    if not pdf_filename:
+        return
+    path = os.path.join(upload_folder, pdf_filename)
+    if os.path.isfile(path):
+        os.remove(path)
+
+
+def delete_map_and_assets(db: Session, map_obj: Map, upload_folder: str) -> None:
+    """Delete a Map, its cascaded locations/memberships, and its uploaded PDF."""
+    pdf_filename = map_obj.pdf_filename
+    db.delete(map_obj)
+    db.commit()
+    delete_uploaded_pdf(pdf_filename, upload_folder)
+
+
+def delete_campaign_and_assets(db: Session, campaign_obj: Campaign, upload_folder: str) -> None:
+    """Delete a Campaign, all its Maps/locations/memberships, and their uploaded PDFs."""
+    pdf_filenames = [m.pdf_filename for m in campaign_obj.maps]
+    for m in list(campaign_obj.maps):
+        db.delete(m)
+    db.delete(campaign_obj)
+    db.commit()
+    for fname in pdf_filenames:
+        delete_uploaded_pdf(fname, upload_folder)
+
+
+def reindex_locations_after_delete(db: Session, map_id: int) -> None:
+    """Compact the remaining marker IDs on a map while preserving their order."""
+    locations = db.execute(
+        select(Location)
+        .where(Location.map_id == map_id)
+        .order_by(Location.location_id.asc(), Location.id.asc())
+    ).scalars().all()
+
+    for location in locations:
+        location.location_id = -location.location_id
+    db.flush()
+
+    for marker_id, location in enumerate(locations, start=1):
+        location.location_id = marker_id
+    db.flush()
 
 
 def get_campaign_role(db: Session, user_id: int, campaign_id: int) -> Optional[str]:

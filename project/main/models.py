@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Optional
-from sqlalchemy import String, Text, DateTime, ForeignKey, UniqueConstraint, Float
+from sqlalchemy import Boolean, Float, String, Text, DateTime, ForeignKey, UniqueConstraint, Float
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from werkzeug.security import generate_password_hash, check_password_hash
 from project.database import Base
@@ -78,6 +78,7 @@ class Map(Base):
     description: Mapped[Optional[str]] = mapped_column(Text)
     pdf_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     markers_configured: Mapped[bool] = mapped_column(default=False, nullable=False)
+    allow_player_pins: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default='1')
     created_by_id: Mapped[int] = mapped_column(ForeignKey('user.id'), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -105,6 +106,8 @@ class Location(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     map_id: Mapped[int] = mapped_column(ForeignKey('map.id'), nullable=False, index=True)
     location_id: Mapped[int] = mapped_column(nullable=False)
+    x_pct: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    y_pct: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     x: Mapped[Optional[float]] = mapped_column(Float)
     y: Mapped[Optional[float]] = mapped_column(Float)
     name: Mapped[str] = mapped_column(Text, nullable=False)

@@ -4,7 +4,12 @@
             <span class="badge" style="background: rgba(66, 185, 131, 0.15); color: #42b983; border-color: rgba(66, 185, 131, 0.3);">
                 Recorded Location
             </span>
-            <button id="toggle-edit-btn" class="btn" style="padding: 3px 8px; font-size: 0.75rem;">Edit</button>
+            <div style="display: flex; gap: 6px; align-items: center;">
+                <button id="toggle-edit-btn" class="btn" style="padding: 3px 8px; font-size: 0.75rem;">Edit</button>
+                {% if current_role == 'gamemaster' or map_obj.allow_player_pins %}
+                    <button type="button" class="btn logout-btn" style="padding: 3px 8px; font-size: 0.75rem;" onclick="window.deleteSelectedMarker && window.deleteSelectedMarker({{ location.location_id }})">Delete</button>
+                {% endif %}
+            </div>
         </div>
 
         <div class="location-title">

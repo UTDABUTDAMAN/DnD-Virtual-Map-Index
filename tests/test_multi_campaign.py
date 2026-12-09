@@ -3,11 +3,12 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
 from project import create_app
-from project.database import Base, get_db, make_engine
+from project.database import Base, get_db, make_engine, set_rls_user
 from project.main.models import (
     User,
     Campaign,
@@ -222,7 +223,7 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
 
         with self.TestingSessionLocal() as db:
             map1_id = db.query(Map).filter_by(name="Village A").one().id
-        self.assertIn("preparing this map", self.client.get(f"/maps/{map1_id}").text)
+        self.assertNotIn("preparing this map", self.client.get(f"/maps/{map1_id}").text)
         self.assertEqual(self.client.get(f"/maps/{map1_id}/pdf").status_code, 403)
         self.assertEqual(self.client.get(f"/maps/{map1_id}/locations/1").status_code, 403)
 
@@ -558,6 +559,156 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
             follow_redirects=True,
         )
         self.assertIn("valid PDF", res.text)
+
+    def test_ordinal_markers_save_delete_reindex_and_player_toggle(self):
+        self.register("alice", "alice@example.com")
+        self.client.post("/campaigns/create", data={"name": "Pin Camp"})
+        self.logout()
+
+        self.register("bob", "bob@example.com")
+        self.logout()
+
+        with self.TestingSessionLocal() as db:
+            camp = db.query(Campaign).filter_by(name="Pin Camp").one()
+            camp_id = camp.id
+
+        self.login("alice")
+        self.client.post(f"/campaigns/{camp_id}/invite", data={"identifier": "bob"})
+        self.client.post(
+            f"/campaigns/{camp_id}/maps/create",
+            data={"name": "Pin Map"},
+            files=[self.make_pdf_upload("pin.pdf")],
+        )
+        with self.TestingSessionLocal() as db:
+            m = db.query(Map).filter_by(name="Pin Map").one()
+            map_id = m.id
+            bob = db.query(User).filter_by(username="bob").one()
+            cm = db.query(CampaignMembership).filter_by(campaign_id=camp_id, user_id=bob.id).one()
+            cm_id = cm.id
+        self.logout()
+
+        # Bob accepts invite and can view map even with 0 markers
+        self.login("bob")
+        self.client.post(f"/invitations/campaign/{cm_id}/respond", data={"action": "accept"})
+        res = self.client.get(f"/maps/{map_id}")
+        self.assertEqual(res.status_code, 200)
+        self.assertNotIn("The Game Master is preparing this map.", res.text)
+        self.logout()
+
+        # Alice places 3 ordinal markers
+        self.login("alice")
+        res = self.client.post(
+            f"/maps/{map_id}/markers/save",
+            json={
+                "markers": [
+                    {"location_id": 1, "x_pct": 10.0, "y_pct": 20.0, "name": "Gate"},
+                    {"location_id": 2, "x_pct": 30.0, "y_pct": 40.0, "name": "Market"},
+                    {"location_id": 3, "x_pct": 50.0, "y_pct": 60.0, "name": "Keep"},
+                ]
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(res.json()["markers"]), 3)
+        self.logout()
+
+        # Bob deletes marker #2 -> #3 re-indexes to #2
+        self.login("bob")
+        del_res = self.client.delete(f"/maps/{map_id}/locations/2")
+        self.assertEqual(del_res.status_code, 200)
+        markers = del_res.json()["markers"]
+        self.assertEqual([(m["location_id"], m["name"]) for m in markers], [(1, "Gate"), (2, "Keep")])
+        self.logout()
+
+        # Alice toggles allow_player_pins OFF -> Bob gets 403 on save/delete
+        self.login("alice")
+        self.client.post(f"/maps/{map_id}/settings/player-pins")
+        self.logout()
+
+        self.login("bob")
+        self.assertEqual(
+            self.client.post(
+                f"/maps/{map_id}/markers/save",
+                json={"markers": [{"location_id": 3, "x_pct": 70.0, "y_pct": 80.0}]},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(self.client.delete(f"/maps/{map_id}/locations/1").status_code, 403)
+
+    def test_delete_map_and_campaign_and_remove_standalone_player(self):
+        self.register("alice", "alice@example.com")
+        self.client.post("/maps/create", data={"name": "Solo Map"}, files=[self.make_pdf_upload("solo.pdf")])
+        self.logout()
+
+        self.register("bob", "bob@example.com")
+        self.logout()
+
+        with self.TestingSessionLocal() as db:
+            solo = db.query(Map).filter_by(name="Solo Map").one()
+            solo_id = solo.id
+            solo_pdf = os.path.join(self.upload_dir, solo.pdf_filename)
+            self.assertTrue(os.path.exists(solo_pdf))
+
+        self.login("alice")
+        self.client.post(f"/maps/{solo_id}/invite", data={"identifier": "bob"})
+        self.logout()
+
+        self.login("bob")
+        with self.TestingSessionLocal() as db:
+            bob = db.query(User).filter_by(username="bob").one()
+            mm = db.query(MapMembership).filter_by(map_id=solo_id, user_id=bob.id).one()
+            mm_id = mm.id
+        self.client.post(f"/invitations/map/{mm_id}/respond", data={"action": "accept"})
+        # Player cannot delete map
+        self.assertEqual(self.client.post(f"/maps/{solo_id}/delete").status_code, 403)
+        self.logout()
+
+        # Alice removes Bob from standalone map, then deletes the map
+        self.login("alice")
+        self.client.post(f"/maps/{solo_id}/members/{mm_id}/remove")
+        self.logout()
+
+        self.login("bob")
+        self.assertEqual(self.client.get(f"/maps/{solo_id}").status_code, 403)
+        self.logout()
+
+        self.login("alice")
+        res = self.client.post(f"/maps/{solo_id}/delete", follow_redirects=True)
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(os.path.exists(solo_pdf))
+
+        # Create campaign + map and delete campaign
+        self.client.post("/campaigns/create", data={"name": "Temp Camp"})
+        with self.TestingSessionLocal() as db:
+            camp_id = db.query(Campaign).filter_by(name="Temp Camp").one().id
+        self.client.post(
+            f"/campaigns/{camp_id}/maps/create",
+            data={"name": "Temp Map"},
+            files=[self.make_pdf_upload("temp.pdf")],
+        )
+        with self.TestingSessionLocal() as db:
+            temp_pdf = os.path.join(self.upload_dir, db.query(Map).filter_by(name="Temp Map").one().pdf_filename)
+            self.assertTrue(os.path.exists(temp_pdf))
+        res = self.client.post(f"/campaigns/{camp_id}/delete", follow_redirects=True)
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(os.path.exists(temp_pdf))
+
+    def test_websocket_online_presence(self):
+        self.register("alice", "alice@example.com")
+        self.client.post("/maps/create", data={"name": "WS Map"}, files=[self.make_pdf_upload("ws.pdf")])
+        with self.TestingSessionLocal() as db:
+            map_id = db.query(Map).filter_by(name="WS Map").one().id
+            user_id = db.query(User).filter_by(username="alice").one().id
+
+        with patch("project.main.routes.set_rls_user", wraps=set_rls_user) as set_user_context:
+            with self.client.websocket_connect(f"/ws/maps/{map_id}") as ws:
+                msg = ws.receive_json()
+                self.assertEqual(msg["type"], "presence")
+                self.assertEqual(len(msg["users"]), 1)
+                self.assertEqual(msg["users"][0]["player_name"], "alice")
+                self.assertEqual(msg["users"][0]["role"], "gamemaster")
+
+        set_user_context.assert_called_once()
+        self.assertEqual(set_user_context.call_args.args[1], user_id)
 
 
 if __name__ == "__main__":
