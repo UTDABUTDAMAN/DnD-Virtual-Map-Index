@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token(request) }}">
     <title>{{ map_obj.name }} - Nat20MapNotes</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.3.136/pdf_viewer.min.css">
     <style>
@@ -103,6 +104,7 @@
         }
         #pdf-container { position: relative; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.7); border-radius: 4px; background: #fff; }
         #pdf-canvas { display: block; border-radius: 4px; }
+        #map-image { display: block; border-radius: 4px; }
         #marker-layer { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
         .map-marker {
             position: absolute; transform: translate(-50%, -50%); pointer-events: auto;
@@ -115,13 +117,27 @@
         .map-unavailable { margin: auto; color: var(--text-secondary); text-align: center; line-height: 1.6; }
         .info-panel {
             width: var(--panel-width);
+            min-width: min(280px, 75vw);
+            max-width: min(700px, 75vw);
             background: var(--surface-dark);
             border-left: 1px solid var(--border-color);
             display: flex;
             flex-direction: column;
             flex-shrink: 0;
             z-index: 5;
+            position: relative;
         }
+        .panel-resize-handle {
+            position: absolute;
+            left: -5px;
+            top: 0;
+            bottom: 0;
+            width: 10px;
+            cursor: col-resize;
+            z-index: 8;
+            touch-action: none;
+        }
+        .panel-resize-handle:hover, .panel-resize-handle.dragging { background: rgba(229, 169, 60, 0.35); }
         .panel-tabs {
             display: flex;
             border-bottom: 1px solid var(--border-color);
@@ -204,9 +220,11 @@
             pointer-events: auto;
             box-shadow: 0 2px 8px rgba(0,0,0,0.65);
             transition: transform 0.12s ease, background 0.12s ease;
+            touch-action: none;
         }
         .map-pin:hover { transform: translate(-50%, -50%) scale(1.18); }
         .map-pin.selected { background: #42b983; color: #0b0d11; outline: 2px solid #fff; z-index: 6; }
+        .map-pin.dragging { cursor: grabbing; transform: translate(-50%, -50%) scale(1.2); }
         .add-pin-active #pdf-container { cursor: crosshair; }
         .online-bar {
             background: #171a23;
@@ -239,16 +257,18 @@
         </div>
         <div class="toolbar">
             {% if current_role == 'gamemaster' or player_pins_enabled %}
-                <button id="add-pin-btn" class="btn" title="Click PDF to place an ordinal marker">+ Add Pin</button>
+                <button id="add-pin-btn" class="btn" title="Click the map to place a marker">+ Add Pin</button>
                 <button id="save-markers-btn" class="btn btn-gold" title="Save placed markers to map">Save Markers</button>
             {% endif %}
             {% if current_role == 'gamemaster' %}
                 <form method="POST" action="{{ url_for('toggle_player_pins', map_id=map_obj.id) }}" style="margin:0;">
+                {{ csrf_input(request) }}
                     <button type="submit" class="btn" title="Toggle player pin editing for this map">
                         Map Pins: {{ 'ON' if map_obj.allow_player_pins else 'OFF' }}
                     </button>
                 </form>
-                <form method="POST" action="{{ url_for('delete_map', map_id=map_obj.id) }}" onsubmit="return confirm('Delete this map and all its locations?');" style="margin:0;">
+                <form method="POST" action="{{ url_for('delete_map', map_id=map_obj.id) }}" data-confirm="Delete this map and all its locations?" style="margin:0;">
+                {{ csrf_input(request) }}
                     <button type="submit" class="btn logout-btn">Delete Map</button>
                 </form>
             {% endif %}
@@ -259,7 +279,11 @@
                 <button id="zoom-in-btn" class="btn">+</button>
                 <button id="reset-zoom-btn" class="btn">Fit</button>
             {% endif %}
-            <a href="{{ url_for('logout') }}" class="btn logout-btn">Log Out</a>
+            <a href="{{ url_for('dashboard') }}" class="btn" title="Return to main dashboard">Dashboard</a>
+            <form method="POST" action="{{ url_for('logout') }}" style="margin: 0;">
+                {{ csrf_input(request) }}
+                <button type="submit" class="btn logout-btn">Log Out</button>
+            </form>
         </div>
     </header>
 
@@ -273,10 +297,11 @@
             {% if map_ready or current_role == 'gamemaster' %}
                 <div id="loading" class="loading-indicator">
                     <div class="spinner"></div>
-                    <span>Rendering Map with PDF.js...</span>
+                    <span>Rendering map...</span>
                 </div>
                 <div id="pdf-container" style="display: none;">
                     <canvas id="pdf-canvas"></canvas>
+                    <img id="map-image" alt="Map image" style="display: none;">
                     <div id="marker-layer"></div>
                     <div id="pin-layer"></div>
                 </div>
@@ -290,9 +315,11 @@
         </div>
 
         <aside class="info-panel">
+            <div class="panel-resize-handle" id="panel-resize-handle" role="separator" aria-label="Resize sidebar" aria-orientation="vertical"></div>
             <div class="panel-tabs">
-                <button type="button" class="tab-btn active" id="tab-location-btn" onclick="switchTab('location')">📍 Location</button>
-                <button type="button" class="tab-btn" id="tab-players-btn" onclick="switchTab('players')">👥 Players ({{ active_members|length }})</button>
+                <button type="button" class="tab-btn active" id="tab-location-btn">📍 Location</button>
+                <button type="button" class="tab-btn" id="tab-general-notes-btn">📝 General Notes</button>
+                <button type="button" class="tab-btn" id="tab-players-btn">👥 Players ({{ active_members|length }})</button>
             </div>
 
             <div class="panel-body" id="tab-location">
@@ -310,6 +337,13 @@
                         <p>{{ locations_count }} recorded location(s) so far.</p>
                         <p style="margin-top: 8px;">Select a numbered marker on the PDF to view its location details.</p>
                     </div>
+                </div>
+            </div>
+
+            <div class="panel-body" id="tab-general-notes" style="display: none;">
+                <div id="general-notes-content" class="placeholder-state">
+                    <span class="placeholder-icon">📝</span>
+                    <p>Select a marker to view or edit its general notes.</p>
                 </div>
             </div>
 
@@ -345,6 +379,7 @@
                                     <div class="member-row">
                                         <span class="meta">{{ sm.player_name }} (@{{ sm.user.username }})</span>
                                         <form method="POST" action="{{ url_for('remove_map_member', map_id=map_obj.id, membership_id=sm.id) }}">
+                {{ csrf_input(request) }}
                                             <button type="submit" class="btn logout-btn" style="padding: 3px 8px; font-size: 0.75rem;">Remove</button>
                                         </form>
                                     </div>
@@ -362,6 +397,7 @@
                             Invite to {{ 'Campaign' if map_obj.campaign else 'Standalone Map' }}
                         </div>
                         <form method="POST" action="{{ url_for('invite_to_campaign', campaign_id=map_obj.campaign.id) if map_obj.campaign else url_for('invite_to_map', map_id=map_obj.id) }}">
+                {{ csrf_input(request) }}
                             <div style="margin-bottom: 10px;">
                                 <label class="meta" style="display:block; margin-bottom:4px;">Username or Email</label>
                                 <input type="text" name="identifier" class="form-control" placeholder="username or email" required>
@@ -370,15 +406,6 @@
                                 <label class="meta" style="display:block; margin-bottom:4px;">Display Name (optional)</label>
                                 <input type="text" name="player_name" class="form-control" placeholder="Character / Alias">
                             </div>
-                            {% if not map_obj.campaign %}
-                            <div style="margin-bottom: 12px;">
-                                <label class="meta" style="display:block; margin-bottom:4px;">Role</label>
-                                <select name="role" class="form-control">
-                                    <option value="player">Player</option>
-                                    <option value="gamemaster">Game Master</option>
-                                </select>
-                            </div>
-                            {% endif %}
                             <button type="submit" class="btn btn-gold" style="width: 100%;">Send Invite</button>
                         </form>
 
@@ -391,6 +418,7 @@
                                         <div class="meta">@{{ inv.public_username }} ({{ inv.role }})</div>
                                     </div>
                                     <form method="POST" action="{{ url_for('remove_map_member', map_id=map_obj.id, membership_id=inv.id) }}">
+                {{ csrf_input(request) }}
                                         <button type="submit" class="btn logout-btn" style="padding: 3px 8px; font-size: 0.75rem;">Cancel</button>
                                     </form>
                                 </div>
@@ -403,6 +431,7 @@
                         <div style="font-weight: 600; color: var(--accent-gold); margin-bottom: 8px;">Add Map to Existing Campaign</div>
                         <p class="meta" style="margin-bottom: 10px;">Attaching this standalone map merges its active players uniquely into the selected campaign.</p>
                         <form method="POST" action="{{ url_for('attach_map', map_id=map_obj.id) }}">
+                {{ csrf_input(request) }}
                             <select name="campaign_id" class="form-control" style="margin-bottom: 10px;" required>
                                 <option value="">Select a campaign...</option>
                                 {% for camp in gm_campaigns %}
@@ -418,33 +447,74 @@
         </aside>
     </div>
 
-    <script>
+    <script nonce="{{ csp_nonce(request) }}">
+        document.getElementById('tab-location-btn')?.addEventListener('click', () => switchTab('location'));
+        document.getElementById('tab-players-btn')?.addEventListener('click', () => switchTab('players'));
+        document.getElementById('tab-general-notes-btn')?.addEventListener('click', () => {
+            switchTab('general-notes');
+            if (window.loadGeneralNotes) window.loadGeneralNotes();
+        });
+        document.querySelectorAll('form[data-confirm]').forEach(form => {
+            form.addEventListener('submit', event => {
+                if (!confirm(form.dataset.confirm)) {
+                    event.preventDefault();
+                }
+            });
+        });
         window.switchTab = function(tab) {
-            const locBody = document.getElementById('tab-location');
-            const playersBody = document.getElementById('tab-players');
-            const locBtn = document.getElementById('tab-location-btn');
-            const playersBtn = document.getElementById('tab-players-btn');
-            if (tab === 'players') {
-                locBody.style.display = 'none';
-                playersBody.style.display = 'block';
-                locBtn.classList.remove('active');
-                playersBtn.classList.add('active');
-            } else {
-                locBody.style.display = 'block';
-                playersBody.style.display = 'none';
-                locBtn.classList.add('active');
-                playersBtn.classList.remove('active');
-            }
+            const tabs = ['location', 'general-notes', 'players'];
+            tabs.forEach(name => {
+                document.getElementById(`tab-${name}`).style.display = name === tab ? 'block' : 'none';
+                document.getElementById(`tab-${name}-btn`).classList.toggle('active', name === tab);
+            });
         };
+
+        const infoPanel = document.querySelector('.info-panel');
+        const resizeHandle = document.getElementById('panel-resize-handle');
+        const panelStorageKey = 'map-viewer-sidebar-width';
+        const clampPanelWidth = width => Math.max(
+            Math.min(280, window.innerWidth * 0.75),
+            Math.min(width, 700, window.innerWidth * 0.75)
+        );
+        try {
+            const storedWidth = Number(localStorage.getItem(panelStorageKey));
+            if (Number.isFinite(storedWidth) && storedWidth > 0) {
+                infoPanel.style.width = `${clampPanelWidth(storedWidth)}px`;
+            }
+        } catch (error) {
+            console.warn('Sidebar width could not be restored:', error);
+        }
+        if (resizeHandle && infoPanel) {
+            resizeHandle.addEventListener('pointerdown', event => {
+                event.preventDefault();
+                resizeHandle.classList.add('dragging');
+                resizeHandle.setPointerCapture(event.pointerId);
+            });
+            resizeHandle.addEventListener('pointermove', event => {
+                if (!resizeHandle.hasPointerCapture(event.pointerId)) return;
+                infoPanel.style.width = `${clampPanelWidth(window.innerWidth - event.clientX)}px`;
+            });
+            const finishResize = event => {
+                if (!resizeHandle.hasPointerCapture(event.pointerId)) return;
+                resizeHandle.releasePointerCapture(event.pointerId);
+                resizeHandle.classList.remove('dragging');
+                try {
+                    localStorage.setItem(panelStorageKey, String(infoPanel.getBoundingClientRect().width));
+                } catch (error) {
+                    console.warn('Sidebar width could not be saved:', error);
+                }
+            };
+            resizeHandle.addEventListener('pointerup', finishResize);
+            resizeHandle.addEventListener('pointercancel', finishResize);
+        }
     </script>
 
     {% if map_ready or current_role == 'gamemaster' %}
-    <script type="module">
-        import * as pdfjsLib from 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.3.136/pdf.min.mjs';
-        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.3.136/pdf.worker.min.mjs';
-
+    <script type="module" nonce="{{ csp_nonce(request) }}">
         const mapId = {{ map_obj.id }};
-        const pdfUrl = "{{ url_for('get_map_pdf', map_id=map_obj.id) }}";
+        const mapAssetUrl = "{{ url_for('get_map_pdf', map_id=map_obj.id) }}";
+        const mapAssetType = "{{ map_asset_type }}";
+        const isPdf = mapAssetType === 'pdf';
         const isGamemaster = {{ 'true' if current_role == 'gamemaster' else 'false' }};
         let markers = {{ markers|tojson }};
 
@@ -456,6 +526,7 @@
         const viewportContainer = document.getElementById('map-viewport');
         const pdfContainer = document.getElementById('pdf-container');
         const canvas = document.getElementById('pdf-canvas');
+        const mapImage = document.getElementById('map-image');
         const ctx = canvas.getContext('2d');
         const markerLayer = document.getElementById('marker-layer');
         const loadingIndicator = document.getElementById('loading');
@@ -464,40 +535,67 @@
         const toggleHalosBtn = document.getElementById('toggle-halos-btn');
         let showHalos = true;
 
-        async function loadPdf() {
+        async function loadMapAsset() {
             try {
-                const loadingTask = pdfjsLib.getDocument(pdfUrl);
-                pdfDoc = await loadingTask.promise;
-                pdfPage = await pdfDoc.getPage(1);
+                if (isPdf) {
+                    const pdfjsLib = await import('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.3.136/pdf.min.mjs');
+                    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.3.136/pdf.worker.min.mjs';
+                    const loadingTask = pdfjsLib.getDocument(mapAssetUrl);
+                    pdfDoc = await loadingTask.promise;
+                    pdfPage = await pdfDoc.getPage(1);
+                } else {
+                    await new Promise((resolve, reject) => {
+                        mapImage.addEventListener('load', resolve, { once: true });
+                        mapImage.addEventListener('error', () => reject(new Error('Unable to load map image.')), { once: true });
+                        mapImage.src = mapAssetUrl;
+                    });
+                    mapImage.style.display = 'block';
+                    canvas.style.display = 'none';
+                }
                 await renderPage(currentScale);
                 loadingIndicator.style.display = 'none';
                 pdfContainer.style.display = 'block';
             } catch (err) {
-                console.error("Error loading PDF:", err);
-                loadingIndicator.innerHTML = `<span style="color: #ff6b6b;">Failed to load PDF file: ${err.message}</span>`;
+                console.error("Error loading map asset:", err);
+                loadingIndicator.textContent = `Failed to load map asset: ${err.message}`;
             }
         }
 
         async function renderPage(scale) {
-            if (isRendering || !pdfPage) return;
+            if (isRendering || (isPdf && !pdfPage)) return;
             isRendering = true;
             zoomLevelLabel.textContent = `${Math.round(scale * 100 / 1.4)}%`;
-
-            const viewport = pdfPage.getViewport({ scale });
-            const outputScale = window.devicePixelRatio || 1;
-            canvas.width = Math.floor(viewport.width * outputScale);
-            canvas.height = Math.floor(viewport.height * outputScale);
-            canvas.style.width = `${Math.floor(viewport.width)}px`;
-            canvas.style.height = `${Math.floor(viewport.height)}px`;
-            pdfContainer.style.width = `${Math.floor(viewport.width)}px`;
-            pdfContainer.style.height = `${Math.floor(viewport.height)}px`;
-
-            const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : null;
-            await pdfPage.render({ canvasContext: ctx, transform, viewport }).promise;
-            markerLayer.style.width = `${Math.floor(viewport.width)}px`;
-            markerLayer.style.height = `${Math.floor(viewport.height)}px`;
-            renderMarkers();
-            isRendering = false;
+            try {
+                let width;
+                let height;
+                if (isPdf) {
+                    const viewport = pdfPage.getViewport({ scale });
+                    const outputScale = window.devicePixelRatio || 1;
+                    canvas.width = Math.floor(viewport.width * outputScale);
+                    canvas.height = Math.floor(viewport.height * outputScale);
+                    width = Math.floor(viewport.width);
+                    height = Math.floor(viewport.height);
+                    canvas.style.width = `${width}px`;
+                    canvas.style.height = `${height}px`;
+                    const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : null;
+                    await pdfPage.render({ canvasContext: ctx, transform, viewport }).promise;
+                } else {
+                    const availableWidth = Math.max(100, viewportContainer.clientWidth - 60);
+                    const availableHeight = Math.max(100, viewportContainer.clientHeight - 60);
+                    const fitScale = Math.min(availableWidth / mapImage.naturalWidth, availableHeight / mapImage.naturalHeight, 1);
+                    width = Math.floor(mapImage.naturalWidth * fitScale * scale / 1.4);
+                    height = Math.floor(mapImage.naturalHeight * fitScale * scale / 1.4);
+                    mapImage.style.width = `${width}px`;
+                    mapImage.style.height = `${height}px`;
+                }
+                pdfContainer.style.width = `${width}px`;
+                pdfContainer.style.height = `${height}px`;
+                markerLayer.style.width = `${width}px`;
+                markerLayer.style.height = `${height}px`;
+                renderMarkers();
+            } finally {
+                isRendering = false;
+            }
         }
 
         function renderMarkers() {
@@ -539,7 +637,47 @@
             }
         }
 
+        function attachRichEditors(container) {
+            container.querySelectorAll('.rich-editor').forEach(wrapper => {
+                const editor = wrapper.querySelector('[data-rich-editor]');
+                if (!editor) return;
+                wrapper.querySelectorAll('[data-rich-command]').forEach(button => {
+                    button.addEventListener('mousedown', event => event.preventDefault());
+                    button.addEventListener('click', () => {
+                        editor.focus();
+                        const command = button.dataset.richCommand;
+                        if (command === 'checklist') {
+                            document.execCommand(
+                                'insertHTML',
+                                false,
+                                '<ul><li><label><input type="checkbox"> Task</label></li></ul>'
+                            );
+                        } else {
+                            document.execCommand(command, false);
+                        }
+                    });
+                });
+                wrapper.querySelector('[data-rich-format]')?.addEventListener('change', event => {
+                    editor.focus();
+                    document.execCommand('formatBlock', false, event.target.value);
+                });
+            });
+        }
+
+        function prepareRichForm(form) {
+            form.querySelectorAll('.rich-editor').forEach(wrapper => {
+                const editor = wrapper.querySelector('[data-rich-editor]');
+                const field = wrapper.querySelector('input[type="hidden"]');
+                if (!editor || !field) return;
+                editor.querySelectorAll('input[type="checkbox"]').forEach(checkbox => {
+                    checkbox.toggleAttribute('checked', checkbox.checked);
+                });
+                field.value = editor.innerHTML;
+            });
+        }
+
         function attachCardListeners() {
+            attachRichEditors(panelContent);
             const toggleEditBtn = document.getElementById('toggle-edit-btn');
             const cancelEditBtn = document.getElementById('cancel-edit-btn');
             const viewMode = document.getElementById('view-mode');
@@ -560,14 +698,35 @@
                     toggleEditBtn.textContent = 'Edit';
                 });
             }
+            const newForm = document.getElementById('new-location-form');
+            [editForm, newForm].forEach(form => {
+                if (form) {
+                    form.addEventListener('submit', event => saveLocation(event, form.dataset.label));
+                }
+            });
+            document.querySelectorAll('[data-delete-marker]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const markerId = Number(btn.dataset.deleteMarker);
+                    if (window.deleteSelectedMarker) {
+                        window.deleteSelectedMarker(markerId);
+                    }
+                });
+            });
+        }
+
+        function getCsrfToken() {
+            const meta = document.querySelector('meta[name="csrf-token"]');
+            return meta ? meta.getAttribute('content') || '' : '';
         }
 
         window.saveLocation = async function(event, locationName) {
             event.preventDefault();
+            prepareRichForm(event.target);
             const formData = new FormData(event.target);
             try {
                 const response = await fetch(`/maps/${mapId}/locations/${locationName}/save`, {
                     method: 'POST',
+                    headers: { 'X-CSRF-Token': getCsrfToken() },
                     body: formData
                 });
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -597,9 +756,12 @@
             toggleHalosBtn.textContent = `Halos: ${showHalos ? 'ON' : 'OFF'}`;
         });
 
-        loadPdf();
+        loadMapAsset();
+        if (!isPdf) {
+            window.addEventListener('resize', () => renderPage(currentScale));
+        }
 
-        // --- Ordinal PDF Pin Overlay, Save Markers & Delete Marker ---
+        // --- Map Pin Overlay, Save Markers & Delete Marker ---
         const pinLayer = document.getElementById('pin-layer');
         const addPinBtn = document.getElementById('add-pin-btn');
         const saveMarkersBtn = document.getElementById('save-markers-btn');
@@ -607,6 +769,56 @@
         let markersData = {{ markers_json|tojson }};
         let addPinMode = false;
         let selectedPinLocationId = null;
+        const generalNotesContent = document.getElementById('general-notes-content');
+
+        function attachGeneralNotesForm(form) {
+            if (!form) return;
+            form.addEventListener('submit', async event => {
+                event.preventDefault();
+                prepareRichForm(form);
+                const markerId = Number(form.dataset.markerId);
+                const submitButton = form.querySelector('button[type="submit"]');
+                submitButton.disabled = true;
+                try {
+                    const saved = await fetch(`/maps/${mapId}/locations/${markerId}/notes`, {
+                        method: 'POST',
+                        headers: { 'X-CSRF-Token': getCsrfToken() },
+                        body: new FormData(form),
+                    });
+                    if (!saved.ok) throw new Error(`HTTP ${saved.status}`);
+                    generalNotesContent.innerHTML = await saved.text();
+                    attachRichEditors(generalNotesContent);
+                    attachGeneralNotesForm(document.getElementById('general-notes-form'));
+                } catch (error) {
+                    submitButton.disabled = false;
+                    alert(`Failed to save general notes: ${error.message}`);
+                }
+            });
+        }
+
+        window.loadGeneralNotes = async function() {
+            if (selectedPinLocationId === null) {
+                generalNotesContent.textContent = 'Select a marker to view or edit its general notes.';
+                return;
+            }
+            const markerId = selectedPinLocationId;
+            const marker = markersData.find(item => item.location_id === markerId);
+            if (!marker || marker.id == null) {
+                generalNotesContent.textContent = 'Save this marker before adding general notes.';
+                return;
+            }
+            generalNotesContent.textContent = 'Loading general notes...';
+            try {
+                const response = await fetch(`/maps/${mapId}/locations/${markerId}/notes`);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                if (selectedPinLocationId !== markerId) return;
+                generalNotesContent.innerHTML = await response.text();
+                attachRichEditors(generalNotesContent);
+                attachGeneralNotesForm(document.getElementById('general-notes-form'));
+            } catch (error) {
+                generalNotesContent.textContent = `Unable to load general notes: ${error.message}`;
+            }
+        };
 
         const markerNavigatorList = document.getElementById('marker-navigator-list');
         const markerNavigatorCount = document.getElementById('marker-navigator-count');
@@ -731,6 +943,43 @@
                 pin.style.top = `${m.y_pct}%`;
                 pin.textContent = m.location_id;
                 pin.title = m.name ? `${m.location_id}: ${m.name}` : `Location ${m.location_id}`;
+                let dragState = null;
+                pin.addEventListener('pointerdown', event => {
+                    if (!canEditPins || event.button !== 0) return;
+                    dragState = {
+                        pointerId: event.pointerId,
+                        startX: event.clientX,
+                        startY: event.clientY,
+                        moved: false,
+                    };
+                    pin.setPointerCapture(event.pointerId);
+                });
+                pin.addEventListener('pointermove', event => {
+                    if (!dragState || dragState.pointerId !== event.pointerId) return;
+                    if (!dragState.moved && Math.hypot(
+                        event.clientX - dragState.startX,
+                        event.clientY - dragState.startY
+                    ) < 5) return;
+                    dragState.moved = true;
+                    pin.classList.add('dragging');
+                    selectedPinLocationId = m.location_id;
+                    const bounds = pdfContainer.getBoundingClientRect();
+                    m.x_pct = Number(Math.max(0, Math.min(100, (event.clientX - bounds.left) / bounds.width * 100)).toFixed(2));
+                    m.y_pct = Number(Math.max(0, Math.min(100, (event.clientY - bounds.top) / bounds.height * 100)).toFixed(2));
+                    pin.style.left = `${m.x_pct}%`;
+                    pin.style.top = `${m.y_pct}%`;
+                    renderMarkerNavigator();
+                });
+                const finishPinDrag = event => {
+                    if (!dragState || dragState.pointerId !== event.pointerId) return;
+                    const wasMoved = dragState.moved;
+                    dragState = null;
+                    pin.classList.remove('dragging');
+                    if (pin.hasPointerCapture(event.pointerId)) pin.releasePointerCapture(event.pointerId);
+                    if (wasMoved) renderPins();
+                };
+                pin.addEventListener('pointerup', finishPinDrag);
+                pin.addEventListener('pointercancel', finishPinDrag);
                 pin.addEventListener('keydown', (e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
@@ -790,7 +1039,10 @@
                 try {
                     const res = await fetch(`/maps/${mapId}/markers/save`, {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRF-Token': getCsrfToken(),
+                        },
                         body: JSON.stringify({ markers: markersData }),
                     });
                     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -800,6 +1052,7 @@
                     if (selectedPinLocationId !== null) {
                         displayLocationDetails(String(selectedPinLocationId));
                     }
+                    setTimeout(() => window.location.reload(), 250);
                 } catch (err) {
                     alert('Failed to save markers: ' + err.message);
                 }
@@ -821,7 +1074,11 @@
                     .sort((a, b) => a.location_id - b.location_id);
 
                 markersData.forEach((marker, index) => {
-                    marker.location_id = index + 1;
+                    const nextId = index + 1;
+                    if (marker.id == null && (!marker.name || /^Location \d+$/.test(marker.name))) {
+                        marker.name = `Location ${nextId}`;
+                    }
+                    marker.location_id = nextId;
                 });
 
                 clearLocationCardPlaceholder();
@@ -829,10 +1086,24 @@
             }
 
             try {
-                const res = await fetch(`/maps/${mapId}/locations/${locationId}`, { method: 'DELETE' });
+                const res = await fetch(`/maps/${mapId}/locations/${locationId}`, {
+                    method: 'DELETE',
+                    headers: { 'X-CSRF-Token': getCsrfToken() },
+                });
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const data = await res.json();
-                markersData = data.markers || [];
+                const savedMarkers = data.markers || [];
+                const unsavedMarkers = markersData
+                    .filter(marker => marker.id == null)
+                    .sort((a, b) => a.location_id - b.location_id);
+                unsavedMarkers.forEach((marker, index) => {
+                    const nextId = savedMarkers.length + index + 1;
+                    if (!marker.name || /^Location \d+$/.test(marker.name)) {
+                        marker.name = `Location ${nextId}`;
+                    }
+                    marker.location_id = nextId;
+                });
+                markersData = [...savedMarkers, ...unsavedMarkers];
                 clearLocationCardPlaceholder();
             } catch (err) {
                 alert('Failed to delete marker: ' + err.message);
@@ -857,7 +1128,7 @@
     </script>
     {% endif %}
 
-    <script type="module">
+    <script type="module" nonce="{{ csp_nonce(request) }}">
         import { createMapPresenceClient } from "{{ url_for('static', path='js/map-presence.mjs') }}";
 
         const listEl = document.getElementById('online-users-list');

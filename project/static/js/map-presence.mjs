@@ -32,6 +32,7 @@ export class MapPresenceClient {
         this.retryTimer = null;
         this.intentionalClose = false;
         this.handlePageHide = () => this.close();
+        this.handleBeforeUnload = () => this.close();
         this.handlePageShow = () => this.connect();
     }
 
@@ -39,6 +40,7 @@ export class MapPresenceClient {
         this.connect();
         if (this.addPageLifecycleListeners) {
             window.addEventListener('pagehide', this.handlePageHide);
+            window.addEventListener('beforeunload', this.handleBeforeUnload);
             window.addEventListener('pageshow', this.handlePageShow);
         }
     }
@@ -46,6 +48,7 @@ export class MapPresenceClient {
     stop() {
         if (this.addPageLifecycleListeners) {
             window.removeEventListener('pagehide', this.handlePageHide);
+            window.removeEventListener('beforeunload', this.handleBeforeUnload);
             window.removeEventListener('pageshow', this.handlePageShow);
         }
         this.close();

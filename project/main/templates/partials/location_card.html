@@ -1,16 +1,13 @@
 <div class="location-card">
     {% if location %}
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-            <span class="badge" style="background: rgba(66, 185, 131, 0.15); color: #42b983; border-color: rgba(66, 185, 131, 0.3);">
-                Recorded Location
-            </span>
-            <div style="display: flex; gap: 6px; align-items: center;">
+        {% if current_role == 'gamemaster' or player_pins_enabled %}
+            <div style="display: flex; justify-content: flex-end; gap: 6px; align-items: center; margin-bottom: 12px;">
                 {% if current_role == 'gamemaster' or player_pins_enabled %}
                     <button id="toggle-edit-btn" class="btn" style="padding: 3px 8px; font-size: 0.75rem;">Edit</button>
-                    <button type="button" class="btn logout-btn" style="padding: 3px 8px; font-size: 0.75rem;" onclick="window.deleteSelectedMarker && window.deleteSelectedMarker({{ location.location_id }})">Delete</button>
+                    <button type="button" class="btn logout-btn" style="padding: 3px 8px; font-size: 0.75rem;" data-delete-marker="{{ location.location_id }}">Delete</button>
                 {% endif %}
             </div>
-        </div>
+        {% endif %}
 
         <div class="location-title">
             <span>📍</span>
@@ -29,7 +26,7 @@
 
             <div class="section-label" style="margin-top: 10px;">Description</div>
             <div class="section-content">
-                {{ location.description or 'No description provided.' }}
+                {{ location_description_html|safe if location_description_html else 'No description provided.' }}
             </div>
 
             {% if current_role == 'gamemaster' %}
@@ -44,12 +41,25 @@
         </div>
 
         <!-- Edit Mode (Hidden by default) -->
-        <form id="edit-location-form" style="display: none; margin-top: 14px;" data-label="{{ label }}" onsubmit="saveLocation(event, this.dataset.label)">
+        <form id="edit-location-form" style="display: none; margin-top: 14px;" data-label="{{ label }}">
             <div class="section-label">Name</div>
             <input type="text" name="name" class="form-control" value="{{ location.name }}" placeholder="Location Name (e.g. Town Hall, Bakery)" required>
 
             <div class="section-label" style="margin-top: 10px;">Description</div>
-            <textarea name="description" class="form-control" rows="3" placeholder="Enter location description...">{{ location.description or '' }}</textarea>
+            <div class="rich-editor">
+                <div class="rich-toolbar" role="toolbar" aria-label="Description formatting">
+                    <select class="form-control" data-rich-format aria-label="Paragraph style">
+                        <option value="p">Paragraph</option>
+                    </select>
+                    <button type="button" class="btn" data-rich-command="bold" aria-label="Bold"><strong>B</strong></button>
+                    <button type="button" class="btn" data-rich-command="underline" aria-label="Underline"><u>U</u></button>
+                    <button type="button" class="btn" data-rich-command="italic" aria-label="Italic"><em>I</em></button>
+                    <button type="button" class="btn" data-rich-command="insertUnorderedList" aria-label="Bullet list">• List</button>
+                    <button type="button" class="btn" data-rich-command="checklist" aria-label="Checklist">☑ List</button>
+                </div>
+                <div class="form-control rich-content" data-rich-editor contenteditable="true" role="textbox" aria-multiline="true">{{ location_description_html|safe }}</div>
+                <input type="hidden" name="description" value="">
+            </div>
 
             {% if current_role == 'gamemaster' %}
             <div class="section-label" style="margin-top: 10px; display: flex; align-items: center; gap: 6px;">
@@ -80,12 +90,25 @@
         </p>
 
         <!-- New Location Form -->
-        <form id="new-location-form" data-label="{{ label }}" onsubmit="saveLocation(event, this.dataset.label)">
+        <form id="new-location-form" data-label="{{ label }}">
             <div class="section-label">Name</div>
             <input type="text" name="name" class="form-control" value="{{ label }}" placeholder="e.g. Town Hall, Whispering Mill" required>
 
             <div class="section-label" style="margin-top: 10px;">Description</div>
-            <textarea name="description" class="form-control" rows="3" placeholder="What is this place? Notable features, public history..."></textarea>
+            <div class="rich-editor">
+                <div class="rich-toolbar" role="toolbar" aria-label="Description formatting">
+                    <select class="form-control" data-rich-format aria-label="Paragraph style">
+                        <option value="p">Paragraph</option>
+                    </select>
+                    <button type="button" class="btn" data-rich-command="bold" aria-label="Bold"><strong>B</strong></button>
+                    <button type="button" class="btn" data-rich-command="underline" aria-label="Underline"><u>U</u></button>
+                    <button type="button" class="btn" data-rich-command="italic" aria-label="Italic"><em>I</em></button>
+                    <button type="button" class="btn" data-rich-command="insertUnorderedList" aria-label="Bullet list">• List</button>
+                    <button type="button" class="btn" data-rich-command="checklist" aria-label="Checklist">☑ List</button>
+                </div>
+                <div class="form-control rich-content" data-rich-editor contenteditable="true" role="textbox" aria-multiline="true"></div>
+                <input type="hidden" name="description" value="">
+            </div>
 
             {% if current_role == 'gamemaster' %}
             <div class="section-label" style="margin-top: 10px; display: flex; align-items: center; gap: 6px;">
@@ -123,6 +146,21 @@
         outline: none;
         border-color: var(--accent-gold);
     }
+    .rich-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin-bottom: 6px;
+    }
+    .rich-toolbar .form-control { width: auto; }
+    .rich-toolbar .btn { padding: 4px 7px; }
+    .rich-content {
+        min-height: 84px;
+        overflow-wrap: anywhere;
+    }
+    .rich-content:focus { outline: none; border-color: var(--accent-gold); }
+    .rich-content ul { padding-left: 22px; }
+    .rich-content input[type="checkbox"] { margin-right: 6px; }
     .btn-save {
         background: #2e7d32 !important;
         border-color: #4caf50 !important;

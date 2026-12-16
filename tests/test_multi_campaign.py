@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
 from project import create_app
+from project.auth.rate_limit import auth_rate_limiter
+from project.config import settings
 from project.database import Base, get_db, make_engine, set_rls_user
 from project.main.models import (
     User,
@@ -24,7 +26,11 @@ from project.main.models import (
     ROLE_PLAYER,
     STATUS_ACTIVE,
 )
-from project.main.services import get_active_members_for_map, get_effective_map_role
+from project.main.services import (
+    get_active_members_for_map,
+    get_effective_map_role,
+    sanitize_rich_text,
+)
 from project.main.routes import MapPresenceManager, presence_manager
 
 
@@ -47,15 +53,27 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
             finally:
                 db.close()
 
+        auth_rate_limiter.clear_all()
         self.app.dependency_overrides[get_db] = override_get_db
         self.client = TestClient(self.app)
 
+        def _attach_csrf(request):
+            if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+                csrf = self.client.cookies.get(settings.CSRF_COOKIE_NAME)
+                if csrf and "x-csrf-token" not in request.headers:
+                    request.headers["x-csrf-token"] = csrf
+
+        self.client.event_hooks["request"].append(_attach_csrf)
+
     def tearDown(self):
+        auth_rate_limiter.clear_all()
         self.client.close()
         self.engine.dispose()
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     def register(self, username, email, password="password123"):
+        if not self.client.cookies.get(settings.CSRF_COOKIE_NAME):
+            self.client.get("/register")
         return self.client.post(
             "/register",
             data={
@@ -68,6 +86,8 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
         )
 
     def login(self, identifier, password="password123"):
+        if not self.client.cookies.get(settings.CSRF_COOKIE_NAME):
+            self.client.get("/login")
         return self.client.post(
             "/login",
             data={"identifier": identifier, "password": password},
@@ -75,7 +95,7 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
         )
 
     def logout(self):
-        return self.client.get("/logout", follow_redirects=True)
+        return self.client.post("/logout", follow_redirects=True)
 
     def make_pdf_upload(self, filename="map.pdf"):
         return ("pdf_file", (filename, io.BytesIO(b"%PDF-1.4\n%test pdf\n%%EOF"), "application/pdf"))
@@ -228,8 +248,8 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
         with self.TestingSessionLocal() as db:
             map1_id = db.query(Map).filter_by(name="Village A").one().id
         self.assertNotIn("preparing this map", self.client.get(f"/maps/{map1_id}").text)
-        self.assertEqual(self.client.get(f"/maps/{map1_id}/pdf").status_code, 403)
-        self.assertEqual(self.client.get(f"/maps/{map1_id}/locations/1").status_code, 403)
+        self.assertEqual(self.client.get(f"/maps/{map1_id}/pdf").status_code, 200)
+        self.assertEqual(self.client.get(f"/maps/{map1_id}/locations/1").status_code, 404)
 
         res = self.client.post(
             f"/campaigns/{camp_b_id}/invite",
@@ -564,6 +584,137 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
         )
         self.assertIn("valid PDF", res.text)
 
+    def test_per_location_general_notes_are_sanitized_and_permission_checked(self):
+        self.register("alice", "alice@example.com")
+        self.client.post("/campaigns/create", data={"name": "Notes Campaign"})
+        with self.TestingSessionLocal() as db:
+            campaign_id = db.query(Campaign).filter_by(name="Notes Campaign").one().id
+
+        svg = (
+            b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)">'
+            b'<script>alert(1)</script><foreignObject>unsafe</foreignObject>'
+            b'<rect width="10" height="10" onclick="alert(1)" fill="red"/></svg>'
+        )
+        response = self.client.post(
+            f"/campaigns/{campaign_id}/maps/create",
+            data={"name": "SVG Map"},
+            files=[("pdf_file", ("map.svg", io.BytesIO(svg), "image/svg+xml"))],
+        )
+        self.assertEqual(response.status_code, 200)
+        with self.TestingSessionLocal() as db:
+            map_obj = db.query(Map).filter_by(name="SVG Map").one()
+            map_id = map_obj.id
+
+        self.client.post(
+            f"/maps/{map_id}/markers/save",
+            json={"markers": [{"location_id": 1, "x_pct": 12, "y_pct": 24, "name": "Town"}]},
+        )
+        description_response = self.client.post(
+            f"/maps/{map_id}/locations/1/save",
+            data={
+                "name": "Town",
+                "description": '<p>Public <strong>details</strong></p><script>alert(1)</script>',
+            },
+        )
+        self.assertEqual(description_response.status_code, 200)
+        self.assertIn("<p>Public <strong>details</strong></p>", description_response.text)
+        self.assertNotIn("<script", description_response.text)
+        asset_response = self.client.get(f"/maps/{map_id}/pdf")
+        self.assertEqual(asset_response.status_code, 200)
+        self.assertEqual(asset_response.headers["content-type"], "image/svg+xml")
+        self.assertIn("sandbox", asset_response.headers["content-security-policy"])
+        self.assertNotIn(b"<script", asset_response.content.lower())
+        self.assertNotIn(b"foreignObject", asset_response.content)
+        self.assertNotIn(b"onload", asset_response.content)
+        self.assertNotIn(b"onclick", asset_response.content)
+
+        submitted_html = (
+            '<p>Quest <strong onclick="alert(1)">objective</strong></p>'
+            '<ul><li><label><input type="checkbox" checked onfocus="alert(1)"> Done</label></li></ul>'
+            '<script>alert(1)</script><img src=x onerror="alert(1)">'
+        )
+        saved_notes = self.client.post(
+            f"/maps/{map_id}/locations/1/notes",
+            data={"general_notes": submitted_html},
+        )
+        self.assertEqual(saved_notes.status_code, 200)
+        self.assertIn("<strong>objective</strong>", saved_notes.text)
+        self.assertIn('<input type="checkbox" checked>', saved_notes.text)
+        self.assertNotIn("<script", saved_notes.text)
+        self.assertNotIn("onclick", saved_notes.text)
+        self.assertNotIn("onfocus", saved_notes.text)
+        self.assertEqual(
+            sanitize_rich_text('<p>ok</p><a href="javascript:alert(1)">link</a>'),
+            '<p>ok</p>link',
+        )
+
+        self.logout()
+        self.register("bob", "bob@example.com")
+        self.logout()
+        self.login("alice")
+        self.client.post(f"/campaigns/{campaign_id}/invite", data={"identifier": "bob"})
+        with self.TestingSessionLocal() as db:
+            bob = db.query(User).filter_by(username="bob").one()
+            invite = db.query(CampaignMembership).filter_by(
+                campaign_id=campaign_id,
+                user_id=bob.id,
+            ).one()
+            invite_id = invite.id
+        self.logout()
+        self.login("bob")
+        self.client.post(f"/invitations/campaign/{invite_id}/respond", data={"action": "accept"})
+        player_save = self.client.post(
+            f"/maps/{map_id}/locations/1/notes",
+            data={"general_notes": "<p>Player entry</p>"},
+        )
+        self.assertEqual(player_save.status_code, 200)
+        self.logout()
+
+        self.login("alice")
+        self.client.post(f"/campaigns/{campaign_id}/settings/player-pins")
+        gm_save = self.client.post(
+            f"/maps/{map_id}/locations/1/notes",
+            data={"general_notes": "<p>GM can still edit</p>"},
+        )
+        self.assertEqual(gm_save.status_code, 200)
+        self.logout()
+        self.login("bob")
+        denied_save = self.client.post(
+            f"/maps/{map_id}/locations/1/notes",
+            data={"general_notes": "<p>Denied</p>"},
+        )
+        self.assertEqual(denied_save.status_code, 403)
+
+    def test_dashboard_cards_show_active_and_invited_members(self):
+        self.register("alice", "alice@example.com")
+        self.client.post("/campaigns/create", data={"name": "Roster Campaign"})
+        self.client.post(
+            "/maps/create",
+            data={"name": "Roster Map"},
+            files=[("pdf_file", ("map.png", io.BytesIO(b"\x89PNG\r\n\x1a\nimage"), "image/png"))],
+        )
+        with self.TestingSessionLocal() as db:
+            campaign_id = db.query(Campaign).filter_by(name="Roster Campaign").one().id
+            map_id = db.query(Map).filter_by(name="Roster Map").one().id
+
+        self.logout()
+        self.register("bob", "bob@example.com")
+        self.logout()
+        self.login("alice")
+        self.client.post(f"/campaigns/{campaign_id}/invite", data={"identifier": "bob"})
+        self.client.post(f"/maps/{map_id}/invite", data={"identifier": "bob"})
+
+        dashboard = self.client.get("/dashboard")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn("Roster Campaign", dashboard.text)
+        self.assertIn("Roster Map", dashboard.text)
+        self.assertIn("bob (@bob) (invited)", dashboard.text)
+        self.assertIn("data-asset-type=\"png\"", dashboard.text)
+
+        image_response = self.client.get(f"/maps/{map_id}/pdf")
+        self.assertEqual(image_response.status_code, 200)
+        self.assertTrue(image_response.headers["content-type"].startswith("image/png"))
+
     def test_ordinal_markers_save_delete_reindex_and_player_toggle(self):
         self.register("alice", "alice@example.com")
         self.client.post("/campaigns/create", data={"name": "Pin Camp"})
@@ -591,12 +742,20 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
             cm_id = cm.id
         self.logout()
 
-        # Bob accepts invite and can view map even with 0 markers
+        # Bob accepts invite and can view map, load PDF, and add markers even with 0 GM markers
         self.login("bob")
         self.client.post(f"/invitations/campaign/{cm_id}/respond", data={"action": "accept"})
         res = self.client.get(f"/maps/{map_id}")
         self.assertEqual(res.status_code, 200)
         self.assertNotIn("The Game Master is preparing this map.", res.text)
+        self.assertEqual(self.client.get(f"/maps/{map_id}/pdf").status_code, 200)
+        player_save = self.client.post(
+            f"/maps/{map_id}/markers/save",
+            json={"markers": [{"location_id": 1, "x_pct": 15.0, "y_pct": 25.0, "name": "Campfire"}]},
+        )
+        self.assertEqual(player_save.status_code, 200)
+        self.assertEqual(self.client.get(f"/maps/{map_id}/locations/1").status_code, 200)
+        self.assertEqual(self.client.delete(f"/maps/{map_id}/locations/1").status_code, 200)
         self.logout()
 
         # Alice places 3 ordinal markers
@@ -613,6 +772,15 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
         )
         self.assertEqual(res.status_code, 200)
         self.assertEqual(len(res.json()["markers"]), 3)
+        get_loc = self.client.get(f"/maps/{map_id}/locations/2")
+        self.assertEqual(get_loc.status_code, 200)
+        self.assertIn("Market", get_loc.text)
+        save_loc = self.client.post(
+            f"/maps/{map_id}/locations/2/save",
+            data={"name": "Market", "description": "Busy square"},
+        )
+        self.assertEqual(save_loc.status_code, 200)
+        self.assertIn("Busy square", save_loc.text)
         self.logout()
 
         # Bob deletes marker #2 -> #3 re-indexes to #2
@@ -625,6 +793,22 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
             [(m["location_id"], m["name"]) for m in self.client.get(f"/maps/{map_id}/markers").json()["markers"]],
             [(1, "Gate"), (2, "Keep")],
         )
+        # Default-named markers ("Location 3") also update their name to "Location 2" while preserving description
+        save_default = self.client.post(
+            f"/maps/{map_id}/markers/save",
+            json={
+                "markers": [
+                    {"location_id": 3, "x_pct": 70.0, "y_pct": 80.0, "name": "Location 3", "description": "Watchtower"}
+                ]
+            },
+        )
+        self.assertEqual(save_default.status_code, 200)
+        del_mid = self.client.delete(f"/maps/{map_id}/locations/2")
+        self.assertEqual(del_mid.status_code, 200)
+        self.assertEqual(
+            [(m["location_id"], m["name"], m["description"]) for m in del_mid.json()["markers"]],
+            [(1, "Gate", ""), (2, "Location 2", "Watchtower")],
+        )
         with self.TestingSessionLocal() as db:
             locations = (
                 db.query(Location)
@@ -634,7 +818,7 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
             )
             self.assertEqual(
                 [(location.location_id, location.name) for location in locations],
-                [(1, "Gate"), (2, "Keep")],
+                [(1, "Gate"), (2, "Location 2")],
             )
         self.logout()
 
@@ -691,13 +875,17 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
             self.assertTrue(os.path.exists(solo_pdf))
 
         self.login("alice")
-        self.client.post(f"/maps/{solo_id}/invite", data={"identifier": "bob"})
+        solo_page = self.client.get(f"/maps/{solo_id}")
+        self.assertEqual(solo_page.status_code, 200)
+        self.assertNotIn('<option value="gamemaster">', solo_page.text)
+        self.client.post(f"/maps/{solo_id}/invite", data={"identifier": "bob", "role": "gamemaster"})
         self.logout()
 
         self.login("bob")
         with self.TestingSessionLocal() as db:
             bob = db.query(User).filter_by(username="bob").one()
             mm = db.query(MapMembership).filter_by(map_id=solo_id, user_id=bob.id).one()
+            self.assertEqual(mm.role, ROLE_PLAYER)
             mm_id = mm.id
         self.client.post(f"/invitations/map/{mm_id}/respond", data={"action": "accept"})
         # Player cannot delete map
@@ -712,6 +900,58 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
         self.login("bob")
         self.assertEqual(self.client.get(f"/maps/{solo_id}").status_code, 403)
         self.logout()
+
+        # Deleting a campaign removes every GM/player membership for the campaign and its maps
+        self.register("charlie", "charlie@example.com")
+        self.logout()
+        self.login("alice")
+        self.client.post("/campaigns/create", data={"name": "Doomed Campaign"})
+        with self.TestingSessionLocal() as db:
+            doomed_camp = db.query(Campaign).filter_by(name="Doomed Campaign").one()
+            doomed_camp_id = doomed_camp.id
+        self.client.post(f"/campaigns/{doomed_camp_id}/invite", data={"identifier": "bob"})
+        self.client.post(f"/campaigns/{doomed_camp_id}/invite", data={"identifier": "charlie"})
+        self.client.post(
+            f"/campaigns/{doomed_camp_id}/maps/create",
+            data={"name": "Doomed Map"},
+            files=[self.make_pdf_upload("doomed.pdf")],
+        )
+        with self.TestingSessionLocal() as db:
+            doomed_map_id = db.query(Map).filter_by(name="Doomed Map").one().id
+        self.logout()
+
+        self.login("bob")
+        with self.TestingSessionLocal() as db:
+            bob_id = db.query(User).filter_by(username="bob").one().id
+            bob_cm_id = db.query(CampaignMembership).filter_by(campaign_id=doomed_camp_id, user_id=bob_id).one().id
+        self.client.post(f"/invitations/campaign/{bob_cm_id}/respond", data={"action": "accept"})
+        self.logout()
+
+        self.login("alice")
+        del_camp_res = self.client.post(f"/campaigns/{doomed_camp_id}/delete", follow_redirects=True)
+        self.assertEqual(del_camp_res.status_code, 200)
+        self.assertIn("Doomed Campaign", del_camp_res.text)
+        self.logout()
+
+        with self.TestingSessionLocal() as db:
+            self.assertIsNone(db.get(Campaign, doomed_camp_id))
+            self.assertIsNone(db.get(Map, doomed_map_id))
+            self.assertEqual(
+                db.query(CampaignMembership).filter_by(campaign_id=doomed_camp_id).count(),
+                0,
+            )
+            self.assertEqual(
+                db.query(MapMembership).filter_by(map_id=doomed_map_id).count(),
+                0,
+            )
+
+        for username in ("alice", "bob", "charlie"):
+            self.login(username)
+            dash = self.client.get("/dashboard")
+            self.assertEqual(dash.status_code, 200)
+            self.assertNotIn("Doomed Campaign", dash.text)
+            self.assertNotIn("Doomed Map", dash.text)
+            self.logout()
 
         self.login("alice")
         res = self.client.post(f"/maps/{solo_id}/delete", follow_redirects=True)
@@ -741,7 +981,7 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
             map_id = db.query(Map).filter_by(name="WS Map").one().id
             user_id = db.query(User).filter_by(username="alice").one().id
 
-        with patch("project.main.routes.set_rls_user", wraps=set_rls_user) as set_user_context:
+        with patch("project.auth.dependencies.set_rls_user", wraps=set_rls_user) as set_user_context:
             with self.client.websocket_connect(f"/ws/maps/{map_id}") as ws:
                 msg = ws.receive_json()
                 self.assertEqual(msg["type"], "presence")

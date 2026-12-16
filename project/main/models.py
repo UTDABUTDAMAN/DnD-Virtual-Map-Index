@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Optional
-from sqlalchemy import Boolean, Float, String, Text, DateTime, ForeignKey, UniqueConstraint, Float
+from sqlalchemy import Boolean, Float, Integer, String, Text, DateTime, ForeignKey, UniqueConstraint, Float
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from werkzeug.security import generate_password_hash, check_password_hash
 from project.database import Base
@@ -26,6 +26,7 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, index=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default='1')
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     campaign_memberships: Mapped[list['CampaignMembership']] = relationship(
@@ -47,6 +48,15 @@ class User(Base):
 
     def __repr__(self) -> str:
         return f"<User {self.username}>"
+
+
+class RevokedToken(Base):
+    __tablename__ = 'revoked_token'
+
+    jti: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('user.id', ondelete='CASCADE'), nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class Campaign(Base):
@@ -112,7 +122,8 @@ class Location(Base):
     x: Mapped[Optional[float]] = mapped_column(Float)
     y: Mapped[Optional[float]] = mapped_column(Float)
     name: Mapped[str] = mapped_column(Text, nullable=False)
-    description: Mapped[Optional[str]] = mapped_column(String(1000))
+    description: Mapped[Optional[str]] = mapped_column(Text)
+    general_notes: Mapped[Optional[str]] = mapped_column(Text)
 
     map: Mapped['Map'] = relationship(back_populates='locations')
     secret: Mapped[Optional['LocationSecret']] = relationship(

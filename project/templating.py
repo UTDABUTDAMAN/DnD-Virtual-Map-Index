@@ -2,7 +2,8 @@ import os
 from fastapi import Request
 from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
-from project.config import BASE_DIR
+from markupsafe import Markup, escape
+from project.config import BASE_DIR, settings
 
 TEMPLATE_DIRS = [
     os.path.join(BASE_DIR, "main", "templates"),
@@ -31,4 +32,23 @@ def get_flashed_messages(context, with_categories: bool = False):
     return [msg for _, msg in messages]
 
 
+def csrf_token(request: Request) -> str:
+    """Return the active CSRF token for the current request."""
+    return getattr(request.state, "csrf_token", None) or request.cookies.get(settings.CSRF_COOKIE_NAME, "")
+
+
+def csrf_input(request: Request) -> Markup:
+    """Render a hidden CSRF form input."""
+    token = escape(csrf_token(request))
+    return Markup(f'<input type="hidden" name="csrf_token" value="{token}">')
+
+
+def csp_nonce(request: Request) -> str:
+    """Return the per-request CSP nonce."""
+    return getattr(request.state, "csp_nonce", "")
+
+
 templates.env.globals["get_flashed_messages"] = get_flashed_messages
+templates.env.globals["csrf_token"] = csrf_token
+templates.env.globals["csrf_input"] = csrf_input
+templates.env.globals["csp_nonce"] = csp_nonce

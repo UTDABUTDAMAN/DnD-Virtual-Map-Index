@@ -77,8 +77,8 @@ class PostgreSQLRlsTestCase(unittest.TestCase):
         self.private_map_id = self.cursor.fetchone()[0]
         self.cursor.execute(
             'INSERT INTO map '
-            '(campaign_id, name, description, pdf_filename, markers_configured, created_by_id, created_at) '
-            'VALUES (%s, %s, NULL, %s, FALSE, %s, %s) RETURNING id',
+            '(campaign_id, name, description, pdf_filename, markers_configured, allow_player_pins, created_by_id, created_at) '
+            'VALUES (%s, %s, NULL, %s, FALSE, FALSE, %s, %s) RETURNING id',
             (self.campaign_id, 'RLS Unpublished Map', 'unpublished.pdf', self.gm_id, created_at),
         )
         self.unpublished_map_id = self.cursor.fetchone()[0]
@@ -238,6 +238,61 @@ class PostgreSQLRlsTestCase(unittest.TestCase):
             (self.shared_map_id,),
         )
         self.assertEqual(self.cursor.fetchall(), [(1, 'Public Place'), (2, 'Last Place')])
+
+    def test_players_can_insert_and_update_locations_only_when_pins_enabled(self):
+        self.set_user_context(self.player_id)
+        self.cursor.execute(
+            'INSERT INTO location (map_id, location_id, x_pct, y_pct, name, description) '
+            'VALUES (%s, 2, 15.0, 25.0, %s, %s)',
+            (self.shared_map_id, 'Player Pin', 'Added by player'),
+        )
+        self.cursor.execute(
+            'UPDATE location SET name = %s, x_pct = 20.0, y_pct = 30.0 '
+            'WHERE map_id = %s AND location_id = 2',
+            ('Updated Player Pin', self.shared_map_id),
+        )
+        self.assertEqual(self.cursor.rowcount, 1)
+
+        # Disable player pins as GM -> player inserts/updates must be blocked
+        self.set_user_context(self.gm_id)
+        self.cursor.execute(
+            'UPDATE map SET allow_player_pins = FALSE WHERE id = %s',
+            (self.shared_map_id,),
+        )
+        self.set_user_context(self.player_id)
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            self.cursor.execute(
+                'INSERT INTO location (map_id, location_id, x_pct, y_pct, name, description) '
+                'VALUES (%s, 3, 50.0, 50.0, %s, NULL)',
+                (self.shared_map_id, 'Blocked Pin'),
+            )
+
+        # New map with markers_configured=FALSE but allow_player_pins=TRUE allows player inserts
+        self.set_user_context(self.gm_id)
+        self.cursor.execute(
+            'UPDATE map SET allow_player_pins = TRUE WHERE id = %s',
+            (self.unpublished_map_id,),
+        )
+        self.set_user_context(self.player_id)
+        self.cursor.execute(
+            'INSERT INTO location (map_id, location_id, x_pct, y_pct, name, description) '
+            'VALUES (%s, 2, 12.0, 34.0, %s, NULL)',
+            (self.unpublished_map_id, 'Early Player Pin'),
+        )
+
+    def test_gm_can_atomically_delete_campaign_and_all_memberships(self):
+        self.set_user_context(self.gm_id)
+        self.cursor.execute('SELECT public.app_delete_campaign(%s)', (self.campaign_id,))
+        self.assertTrue(self.cursor.fetchone()[0])
+
+        # Neither GM nor player should see any remaining campaign or memberships
+        self.set_user_context(self.player_id)
+        self.cursor.execute('SELECT count(*) FROM campaign WHERE id = %s', (self.campaign_id,))
+        self.assertEqual(self.cursor.fetchone()[0], 0)
+        self.cursor.execute('SELECT count(*) FROM campaign_membership WHERE campaign_id = %s', (self.campaign_id,))
+        self.assertEqual(self.cursor.fetchone()[0], 0)
+        self.cursor.execute('SELECT count(*) FROM map WHERE id = %s', (self.shared_map_id,))
+        self.assertEqual(self.cursor.fetchone()[0], 0)
 
 
 if __name__ == '__main__':

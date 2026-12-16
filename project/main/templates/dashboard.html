@@ -91,8 +91,8 @@
             color: var(--text-secondary);
             font-size: 0.78rem;
         }
-        .map-thumbnail canvas { display: none; max-width: 100%; max-height: 100%; object-fit: contain; }
-        .map-thumbnail.loaded canvas { display: block; }
+        .map-thumbnail canvas, .map-thumbnail img { display: none; max-width: 100%; max-height: 100%; object-fit: contain; }
+        .map-thumbnail.loaded canvas, .map-thumbnail.loaded img { display: block; }
         .card h3 { font-size: 1.05rem; color: var(--accent-gold); }
         .card p { font-size: 0.86rem; color: var(--text-secondary); line-height: 1.4; }
         .role-pill {
@@ -154,7 +154,10 @@
         <h1>🗺️ Nat20MapNotes</h1>
         <div class="header-right">
             <span class="user-pill">@{{ current_user.username }}</span>
-            <a href="{{ url_for('logout') }}" class="btn btn-danger">Log Out</a>
+            <form method="POST" action="{{ url_for('logout') }}" style="margin: 0;">
+                {{ csrf_input(request) }}
+                <button type="submit" class="btn btn-danger">Log Out</button>
+            </form>
         </div>
     </header>
 
@@ -186,6 +189,7 @@
                         </div>
                     </div>
                     <form method="POST" action="{{ url_for('respond_campaign_invite', membership_id=inv.id) }}" class="inline-form">
+                {{ csrf_input(request) }}
                         <input type="text" name="player_name" class="form-control" style="width: 170px;" value="{{ inv.player_name }}" placeholder="Your name in campaign">
                         <button type="submit" name="action" value="accept" class="btn btn-green">Accept</button>
                         <button type="submit" name="action" value="decline" class="btn btn-danger">Decline</button>
@@ -202,6 +206,7 @@
                         </div>
                     </div>
                     <form method="POST" action="{{ url_for('respond_map_invite', membership_id=inv.id) }}" class="inline-form">
+                {{ csrf_input(request) }}
                         <input type="text" name="player_name" class="form-control" style="width: 170px;" value="{{ inv.player_name }}" placeholder="Your name on map">
                         <button type="submit" name="action" value="accept" class="btn btn-green">Accept</button>
                         <button type="submit" name="action" value="decline" class="btn btn-danger">Decline</button>
@@ -229,6 +234,12 @@
                                     <div class="meta">
                                         Playing as: <strong>{{ cm.player_name }}</strong> &bull; {{ cm.campaign.maps|length }} map(s)
                                     </div>
+                                    <div class="meta">
+                                        Members:
+                                        {% for member in campaign_card_members.get(cm.campaign_id, []) %}
+                                            <span>{{ member.player_name }} (@{{ member.public_username }}){% if member.status == 'invited' %} (invited){% endif %}{% if not loop.last %}, {% endif %}</span>
+                                        {% endfor %}
+                                    </div>
                                     <div style="margin-top: auto; padding-top: 8px;">
                                         <a href="{{ url_for('campaign_detail', campaign_id=cm.campaign.id) }}" class="btn btn-gold">Open Campaign</a>
                                     </div>
@@ -245,6 +256,7 @@
                 <div class="panel-box">
                     <h3>+ Create New Campaign</h3>
                     <form method="POST" action="{{ url_for('create_campaign') }}">
+                {{ csrf_input(request) }}
                         <div class="form-group">
                             <label for="camp-name">Campaign Name</label>
                             <input type="text" id="camp-name" name="name" class="form-control" placeholder="e.g. Curse of Strahd" required>
@@ -273,9 +285,10 @@
                         <div class="cards">
                             {% for mm in standalone_memberships %}
                                 <div class="card">
-                                    <div class="map-thumbnail" {% if mm.map.markers_configured or mm.role == 'gamemaster' %}data-pdf-url="{{ url_for('get_map_pdf', map_id=mm.map.id) }}"{% else %}data-placeholder="Map in preparation"{% endif %}>
+                                    {% set map_accessible = mm.map.markers_configured or mm.role == 'gamemaster' or (mm.map.allow_player_pins and (not mm.map.campaign or mm.map.campaign.allow_player_pins)) %}
+                                    <div class="map-thumbnail" {% if map_accessible %}data-map-url="{{ url_for('get_map_pdf', map_id=mm.map.id) }}" data-asset-type="{{ mm.map.pdf_filename.rsplit('.', 1)[-1]|lower }}"{% else %}data-placeholder="Map in preparation"{% endif %}>
                                         <canvas aria-label="Preview of {{ mm.map.name }}"></canvas>
-                                        <span>{{ 'Loading preview...' if mm.map.markers_configured or mm.role == 'gamemaster' else 'Map in preparation' }}</span>
+                                        <span>{{ 'Loading preview...' if map_accessible else 'Map in preparation' }}</span>
                                     </div>
                                     <span class="role-pill {{ 'gm-pill' if mm.role == 'gamemaster' else 'player-pill' }}">
                                         {{ '🛡️ Game Master' if mm.role == 'gamemaster' else '⚔️ Player' }}
@@ -285,10 +298,17 @@
                                     <div class="meta">
                                         Display name: <strong>{{ mm.player_name }}</strong> &bull; {{ mm.map.locations|length }} location(s)
                                     </div>
+                                    <div class="meta">
+                                        Members:
+                                        {% for member in standalone_card_members.get(mm.map_id, []) %}
+                                            <span>{{ member.player_name }} (@{{ member.public_username }}){% if member.status == 'invited' %} (invited){% endif %}{% if not loop.last %}, {% endif %}</span>
+                                        {% endfor %}
+                                    </div>
                                     <div style="margin-top: auto; padding-top: 8px; display: flex; flex-direction: column; gap: 8px;">
                                         <a href="{{ url_for('view_map', map_id=mm.map.id) }}" class="btn btn-gold" style="text-align: center;">Open Map</a>
                                         {% if mm.role == 'gamemaster' and gm_campaigns %}
                                             <form method="POST" action="{{ url_for('attach_map', map_id=mm.map.id) }}" class="inline-form">
+                {{ csrf_input(request) }}
                                                 <select name="campaign_id" class="form-control" style="flex: 1;" required>
                                                     <option value="">Add to campaign...</option>
                                                     {% for camp in gm_campaigns %}
@@ -312,6 +332,7 @@
                 <div class="panel-box">
                     <h3>+ Create Standalone Map</h3>
                     <form method="POST" action="{{ url_for('create_standalone_map') }}" enctype="multipart/form-data">
+                {{ csrf_input(request) }}
                         <div class="form-group">
                             <label for="map-name">Map Name</label>
                             <input type="text" id="map-name" name="name" class="form-control" placeholder="e.g. Goblin Hideout" required>
@@ -321,8 +342,8 @@
                             <textarea id="map-desc" name="description" class="form-control" rows="2" placeholder="Optional notes..."></textarea>
                         </div>
                         <div class="form-group">
-                            <label for="map-pdf">PDF Map File</label>
-                            <input type="file" id="map-pdf" name="pdf_file" class="form-control" accept="application/pdf,.pdf" required>
+                            <label for="map-pdf">Map File (PDF, JPG, PNG, WebP, or SVG)</label>
+                            <input type="file" id="map-pdf" name="pdf_file" class="form-control" accept="application/pdf,image/jpeg,image/png,image/webp,image/svg+xml,.pdf,.jpg,.jpeg,.png,.webp,.svg" required>
                         </div>
                         <button type="submit" class="btn btn-gold" style="width: 100%;">Create Standalone Map</button>
                     </form>
@@ -330,6 +351,6 @@
             </div>
         </section>
     </div>
-    <script type="module" src="{{ url_for('static', path='js/map-thumbnails.js') }}"></script>
+    <script type="module" nonce="{{ csp_nonce(request) }}" src="{{ url_for('static', path='js/map-thumbnails.js') }}"></script>
 </body>
 </html>

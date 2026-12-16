@@ -6,13 +6,16 @@ Way to present and store information for any map (places of interest, NPCs, stor
 
 ## Features
 
-- **Interactive Map Viewer**: Renders one-page PDF maps using PDF.js. Game Masters place numbered markers by clicking the map and can change marker IDs for ordering.
+- **Interactive Map Viewer**: Renders PDF maps with PDF.js and supports image maps. Game Masters can place and reposition numbered markers.
+- **Map Assets**: Upload PDF, JPG/JPEG, PNG, WebP, or sanitized SVG map files. Marker overlays work for both PDF and image maps.
+- **Per-Location Notes**: Keep formatted general notes and interactive checklists alongside public location descriptions; GM-only secrets remain separate.
+- **Map Viewer Controls**: Resize the sidebar and drag pins to reposition them before saving marker updates.
 - **Map Publishing**: Newly uploaded maps remain hidden from players until a Game Master saves at least one marker.
 - **Location Database**: Displays and edits location lore, descriptions, and notes stored in PostgreSQL with SQLAlchemy and Alembic migrations.
 - **Dual-Role Authentication Flow**:
   - 🛡️ **Game Master**: Full access to inspect markers, edit public lore, and manage confidential **DM Notes / Secrets**.
   - ⚔️ **Player**: Explore the village, inspect markers, and edit public names and descriptions. DM Notes are completely hidden from players and protected against overwriting.
-- **Protected PDF Serving**: Raw map PDFs are served through authenticated endpoints; players cannot fetch a map until its Game Master has saved markers.
+- **Protected Map Asset Serving**: Map files are served through authenticated endpoints; players cannot fetch a map until it is available to them.
 - **Werkzeug Security**: Password hashes stored securely in `.env` using Werkzeug cryptographic hashing (`check_password_hash`).
 
 ---
@@ -83,7 +86,7 @@ To run the PostgreSQL integration tests, use the same short-lived shell pattern:
   set -a
   source .env.migrations
   set +a
-  ./venv/bin/pytest -q
+  .venv/bin/pytest -q
 )
 ```
 

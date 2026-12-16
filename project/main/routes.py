@@ -2,19 +2,20 @@ import asyncio
 import json
 import os
 import math
+from typing import Any
 from types import SimpleNamespace
 from typing import Optional
+from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import select, func, text
+from sqlalchemy import and_, or_, select, func, text
 from sqlalchemy.orm import Session
 
 from project.config import settings
 from project.database import get_db, set_rls_user
 from project.templating import templates, flash
-from project.auth.security import decode_access_token
-from project.auth.dependencies import get_optional_user, get_current_user
+from project.auth.dependencies import get_optional_user, get_current_user, resolve_user_from_token
 from project.main.dependencies import (
     require_campaign_member,
     require_campaign_gm,
@@ -44,7 +45,8 @@ from project.main.services import (
     attach_map_to_campaign,
     invite_user_to_campaign,
     invite_user_to_map,
-    save_uploaded_pdf,
+    save_uploaded_map_asset,
+    sanitize_rich_text,
     delete_map_and_assets,
     delete_campaign_and_assets,
     reindex_locations_after_delete,
@@ -112,6 +114,43 @@ def dashboard(
     ).scalars().all()
 
     gm_campaigns = [cm.campaign for cm in campaign_memberships if cm.role == ROLE_GAMEMASTER]
+    campaign_ids = {membership.campaign_id for membership in campaign_memberships}
+    campaign_card_members: dict[int, list[dict]] = {campaign_id: [] for campaign_id in campaign_ids}
+    if campaign_ids:
+        members = db.execute(
+            select(CampaignMembership)
+            .where(
+                CampaignMembership.campaign_id.in_(campaign_ids),
+                CampaignMembership.status.in_([STATUS_ACTIVE, STATUS_INVITED]),
+            )
+            .order_by(CampaignMembership.created_at.asc())
+        ).scalars().all()
+        for member in members:
+            campaign_card_members[member.campaign_id].append({
+                "player_name": member.player_name,
+                "public_username": get_public_username(
+                    db, member.user_id, campaign_id=member.campaign_id
+                ),
+                "status": member.status,
+            })
+
+    standalone_map_ids = {membership.map_id for membership in standalone_memberships}
+    standalone_card_members: dict[int, list[dict]] = {map_id: [] for map_id in standalone_map_ids}
+    if standalone_map_ids:
+        members = db.execute(
+            select(MapMembership)
+            .where(
+                MapMembership.map_id.in_(standalone_map_ids),
+                MapMembership.status.in_([STATUS_ACTIVE, STATUS_INVITED]),
+            )
+            .order_by(MapMembership.created_at.asc())
+        ).scalars().all()
+        for member in members:
+            standalone_card_members[member.map_id].append({
+                "player_name": member.player_name,
+                "public_username": get_public_username(db, member.user_id, map_id=member.map_id),
+                "status": member.status,
+            })
 
     return templates.TemplateResponse(
         request,
@@ -123,6 +162,8 @@ def dashboard(
             "pending_campaign_invites": pending_campaign_invites,
             "pending_map_invites": pending_map_invites,
             "gm_campaigns": gm_campaigns,
+            "campaign_card_members": campaign_card_members,
+            "standalone_card_members": standalone_card_members,
         },
     )
 
@@ -286,7 +327,7 @@ def create_campaign_map(
             status_code=status.HTTP_303_SEE_OTHER,
         )
 
-    stored_filename, err = save_uploaded_pdf(
+    stored_filename, err = save_uploaded_map_asset(
         pdf_file,
         request.app.state.upload_folder,
         request.app.state.max_upload_bytes,
@@ -331,7 +372,7 @@ def create_standalone_map(
         flash(request, "Map name is required.", "error")
         return RedirectResponse(url=request.url_for("dashboard"), status_code=status.HTTP_303_SEE_OTHER)
 
-    stored_filename, err = save_uploaded_pdf(
+    stored_filename, err = save_uploaded_map_asset(
         pdf_file,
         request.app.state.upload_folder,
         request.app.state.max_upload_bytes,
@@ -478,6 +519,7 @@ def view_map(
         {
             "current_user": user,
             "map_obj": map_obj,
+            "map_asset_type": os.path.splitext(map_obj.pdf_filename)[1].lower().lstrip("."),
             "current_role": effective_role,
             "player_pins_enabled": can_players_modify_pins,
             "player_name": get_effective_player_name(db, user, map_obj),
@@ -496,23 +538,58 @@ def view_map(
     )
 
 
+def _can_player_access_map(db: Session, map_obj: Map, effective_role: str) -> bool:
+    """Return True if the user can view/interact with the map PDF and markers."""
+    return (
+        effective_role == ROLE_GAMEMASTER
+        or map_obj.markers_configured
+        or player_pins_enabled(db, map_obj)
+    )
+
+
 @router.get("/maps/{map_id}/pdf", name="get_map_pdf")
 def get_map_pdf(
     request: Request,
     map_and_role: tuple[Map, str] = Depends(require_map_member),
+    db: Session = Depends(get_db),
 ):
     map_obj, effective_role = map_and_role
-    if not map_obj.markers_configured and effective_role != ROLE_GAMEMASTER:
+    if not _can_player_access_map(db, map_obj, effective_role):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This map is not available yet.")
+    extension = os.path.splitext(map_obj.pdf_filename)[1].lower()
+    media_types = {
+        ".pdf": "application/pdf",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".svg": "image/svg+xml",
+    }
+    media_type = media_types.get(extension)
+    if media_type is None:
+        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail="Unsupported map file type.")
     upload_path = os.path.join(request.app.state.upload_folder, map_obj.pdf_filename)
     docs_path = os.path.join(request.app.state.documents_folder, map_obj.pdf_filename)
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if extension == ".svg":
+        headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
 
     if os.path.exists(upload_path):
-        return FileResponse(upload_path, media_type="application/pdf")
+        return FileResponse(
+            upload_path,
+            media_type=media_type,
+            headers=headers,
+            content_disposition_type="inline",
+        )
     if os.path.exists(docs_path):
-        return FileResponse(docs_path, media_type="application/pdf")
+        return FileResponse(
+            docs_path,
+            media_type=media_type,
+            headers=headers,
+            content_disposition_type="inline",
+        )
 
-    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Map PDF file not found.")
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Map file not found.")
 
 
 @router.post("/maps/{map_id}/markers", name="save_markers")
@@ -650,6 +727,20 @@ async def save_markers(
     )
 
 
+def _get_positioned_location(db: Session, map_id: int, marker_id: int) -> Optional[Location]:
+    """Fetch a location on a map that has either percentage or legacy fractional coordinates."""
+    return db.execute(
+        select(Location).where(
+            Location.map_id == map_id,
+            Location.location_id == marker_id,
+            or_(
+                and_(Location.x_pct.is_not(None), Location.y_pct.is_not(None)),
+                and_(Location.x.is_not(None), Location.y.is_not(None)),
+            ),
+        )
+    ).scalar_one_or_none()
+
+
 @router.get("/maps/{map_id}/locations/{marker_id}", name="get_location")
 def get_location(
     request: Request,
@@ -659,17 +750,10 @@ def get_location(
     db: Session = Depends(get_db),
 ):
     map_obj, effective_role = map_and_role
-    if not map_obj.markers_configured and effective_role != ROLE_GAMEMASTER:
+    if not _can_player_access_map(db, map_obj, effective_role):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This map is not available yet.")
     can_players_modify_pins = player_pins_enabled(db, map_obj)
-    location = db.execute(
-        select(Location).where(
-            Location.map_id == map_obj.id,
-            Location.location_id == marker_id,
-            Location.x.is_not(None),
-            Location.y.is_not(None),
-        )
-    ).scalar_one_or_none()
+    location = _get_positioned_location(db, map_obj.id, marker_id)
     if location is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Marker not found.")
     location_notes = None
@@ -684,6 +768,7 @@ def get_location(
             "current_user": user,
             "map_obj": map_obj,
             "location": location,
+            "location_description_html": sanitize_rich_text(location.description),
             "label": str(marker_id),
             "current_role": effective_role,
             "player_pins_enabled": can_players_modify_pins,
@@ -704,20 +789,13 @@ def save_location(
     db: Session = Depends(get_db),
 ):
     map_obj, effective_role = map_and_role
-    if not map_obj.markers_configured and effective_role != ROLE_GAMEMASTER:
+    if not _can_player_access_map(db, map_obj, effective_role):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This map is not available yet.")
     if effective_role != ROLE_GAMEMASTER and not player_pins_enabled(db, map_obj):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="The Game Master has disabled player pin editing.")
     new_name = loc_name.strip() or f"Marker {marker_id}"
-    clean_desc = description.strip()
-    location = db.execute(
-        select(Location).where(
-            Location.map_id == map_obj.id,
-            Location.location_id == marker_id,
-            Location.x.is_not(None),
-            Location.y.is_not(None),
-        )
-    ).scalar_one_or_none()
+    clean_desc = sanitize_rich_text(description)
+    location = _get_positioned_location(db, map_obj.id, marker_id)
     if location is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Marker not found.")
 
@@ -745,12 +823,79 @@ def save_location(
             "current_user": user,
             "map_obj": map_obj,
             "location": location,
+            "location_description_html": clean_desc,
             "label": str(marker_id),
             "current_role": effective_role,
             "player_pins_enabled": effective_role == ROLE_GAMEMASTER or player_pins_enabled(db, map_obj),
             "location_notes": location_notes,
         },
     )
+
+
+def _render_general_notes(
+    request: Request,
+    map_obj: Map,
+    location: Location,
+    current_role: str,
+    can_edit: bool,
+) -> Any:
+    return templates.TemplateResponse(
+        request,
+        "partials/general_notes.html",
+        {
+            "map_obj": map_obj,
+            "location": location,
+            "current_role": current_role,
+            "can_edit": can_edit,
+            "general_notes_html": sanitize_rich_text(location.general_notes),
+        },
+    )
+
+
+@router.get(
+    "/maps/{map_id}/locations/{marker_id}/notes",
+    name="get_location_general_notes",
+)
+def get_location_general_notes(
+    request: Request,
+    marker_id: int,
+    map_and_role: tuple[Map, str] = Depends(require_map_member),
+    db: Session = Depends(get_db),
+) -> Any:
+    map_obj, effective_role = map_and_role
+    if not _can_player_access_map(db, map_obj, effective_role):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This map is not available yet.")
+    location = _get_positioned_location(db, map_obj.id, marker_id)
+    if location is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Marker not found.")
+    can_edit = effective_role == ROLE_GAMEMASTER or player_pins_enabled(db, map_obj)
+    return _render_general_notes(request, map_obj, location, effective_role, can_edit)
+
+
+@router.post(
+    "/maps/{map_id}/locations/{marker_id}/notes",
+    name="save_location_general_notes",
+)
+def save_location_general_notes(
+    request: Request,
+    marker_id: int,
+    general_notes: str = Form(""),
+    map_and_role: tuple[Map, str] = Depends(require_map_member),
+    db: Session = Depends(get_db),
+) -> Any:
+    map_obj, effective_role = map_and_role
+    if not _can_player_access_map(db, map_obj, effective_role):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This map is not available yet.")
+    can_edit = effective_role == ROLE_GAMEMASTER or player_pins_enabled(db, map_obj)
+    if not can_edit:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="The Game Master has disabled player pin editing.")
+    location = _get_positioned_location(db, map_obj.id, marker_id)
+    if location is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Marker not found.")
+    location.general_notes = sanitize_rich_text(general_notes)
+    db.commit()
+    db.refresh(location)
+    return _render_general_notes(request, map_obj, location, effective_role, can_edit)
 
 
 @router.post("/campaigns/{campaign_id}/invite", name="invite_to_campaign")
@@ -837,14 +982,11 @@ def invite_to_map(
     request: Request,
     identifier: str = Form(""),
     player_name: str = Form(""),
-    role: str = Form(ROLE_PLAYER),
     map_obj: Map = Depends(require_map_gm),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    clean_role = role.strip().lower()
-    if clean_role not in VALID_ROLES:
-        clean_role = ROLE_PLAYER
+    clean_role = ROLE_PLAYER
 
     ok, msg = invite_user_to_map(
         db,
@@ -1128,26 +1270,31 @@ async def _receive_presence_messages(
             heartbeat_state["pong"].set()
 
 
+def _is_trusted_ws_origin(websocket: WebSocket) -> bool:
+    """Validate WebSocket Origin against trusted origins or the request Host."""
+    origin = websocket.headers.get("origin")
+    if not origin:
+        return True
+    normalized = origin.strip().rstrip("/")
+    if normalized in settings.TRUSTED_ORIGINS:
+        return True
+    parsed = urlparse(normalized)
+    host = websocket.headers.get("host", "")
+    return parsed.scheme in ("http", "https") and bool(host) and parsed.netloc == host
+
+
 @router.websocket("/ws/maps/{map_id}")
 async def map_presence_ws(
     websocket: WebSocket,
     map_id: int,
     db: Session = Depends(get_db),
 ):
-    token = websocket.cookies.get(settings.ACCESS_TOKEN_COOKIE_NAME) or websocket.query_params.get("token")
-    payload = decode_access_token(token) if token else None
-    if not payload or "sub" not in payload:
+    if not _is_trusted_ws_origin(websocket):
         await websocket.close(code=1008)
         return
 
-    try:
-        user_id = int(payload["sub"])
-    except (TypeError, ValueError):
-        await websocket.close(code=1008)
-        return
-
-    set_rls_user(db, user_id)
-    user = db.get(User, user_id)
+    token = websocket.cookies.get(settings.ACCESS_TOKEN_COOKIE_NAME)
+    user = resolve_user_from_token(db, token)
     map_obj = db.get(Map, map_id)
     if user is None or map_obj is None:
         await websocket.close(code=1008)
@@ -1313,6 +1460,9 @@ def save_markers(
                     description=(item.description or "").strip() or None,
                 )
             )
+
+    if effective_role == ROLE_GAMEMASTER and body.markers:
+        map_obj.markers_configured = True
 
     db.commit()
     return JSONResponse({"ok": True, "markers": _serialize_markers(db, map_obj.id)})

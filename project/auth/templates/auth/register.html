@@ -107,6 +107,7 @@
             {% endwith %}
 
             <form method="POST" action="{{ url_for('register_post') }}">
+                {{ csrf_input(request) }}
                 {% if next %}
                     <input type="hidden" name="next" value="{{ next }}">
                 {% endif %}

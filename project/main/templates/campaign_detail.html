@@ -96,8 +96,8 @@
             color: var(--text-secondary);
             font-size: 0.78rem;
         }
-        .map-thumbnail canvas { display: none; max-width: 100%; max-height: 100%; object-fit: contain; }
-        .map-thumbnail.loaded canvas { display: block; }
+        .map-thumbnail canvas, .map-thumbnail img { display: none; max-width: 100%; max-height: 100%; object-fit: contain; }
+        .map-thumbnail.loaded canvas, .map-thumbnail.loaded img { display: block; }
         .card h4 { color: var(--text-primary); font-size: 1rem; }
         .meta { font-size: 0.8rem; color: var(--text-secondary); }
         .form-group { margin-bottom: 12px; }
@@ -136,15 +136,20 @@
         <div style="display: flex; align-items: center; gap: 10px;">
             {% if current_role == 'gamemaster' %}
                 <form method="POST" action="{{ url_for('toggle_campaign_player_pins', campaign_id=campaign.id) }}" style="margin: 0;">
+                {{ csrf_input(request) }}
                     <button type="submit" class="btn" title="Toggle player pin editing for all maps in this campaign">
                         Campaign Pins: {{ 'ON' if campaign.allow_player_pins else 'OFF' }}
                     </button>
                 </form>
-                <form method="POST" action="{{ url_for('delete_campaign', campaign_id=campaign.id) }}" onsubmit="return confirm('Delete this campaign and all its maps? This cannot be undone.');" style="margin: 0;">
+                <form method="POST" action="{{ url_for('delete_campaign', campaign_id=campaign.id) }}" data-confirm="Delete this campaign and all its maps? This cannot be undone." style="margin: 0;">
+                {{ csrf_input(request) }}
                     <button type="submit" class="btn btn-danger">Delete Campaign</button>
                 </form>
             {% endif %}
-            <a href="{{ url_for('logout') }}" class="btn">Log Out</a>
+            <form method="POST" action="{{ url_for('logout') }}" style="margin: 0;">
+                {{ csrf_input(request) }}
+                <button type="submit" class="btn">Log Out</button>
+            </form>
         </div>
     </header>
 
@@ -175,9 +180,10 @@
                         <div class="cards">
                             {% for m in maps %}
                                 <div class="card">
-                                    <div class="map-thumbnail" {% if m.markers_configured or current_role == 'gamemaster' %}data-pdf-url="{{ url_for('get_map_pdf', map_id=m.id) }}"{% else %}data-placeholder="Map in preparation"{% endif %}>
+                                    {% set map_accessible = m.markers_configured or current_role == 'gamemaster' or (m.allow_player_pins and campaign.allow_player_pins) %}
+                                    <div class="map-thumbnail" {% if map_accessible %}data-map-url="{{ url_for('get_map_pdf', map_id=m.id) }}" data-asset-type="{{ m.pdf_filename.rsplit('.', 1)[-1]|lower }}"{% else %}data-placeholder="Map in preparation"{% endif %}>
                                         <canvas aria-label="Preview of {{ m.name }}"></canvas>
-                                        <span>{{ 'Loading preview...' if m.markers_configured or current_role == 'gamemaster' else 'Map in preparation' }}</span>
+                                        <span>{{ 'Loading preview...' if map_accessible else 'Map in preparation' }}</span>
                                     </div>
                                     <h4>{{ m.name }}</h4>
                                     <p class="meta">{{ m.description or 'No description.' }}</p>
@@ -185,7 +191,8 @@
                                     <div style="margin-top: auto; padding-top: 8px; display: flex; gap: 8px; align-items: center;">
                                         <a href="{{ url_for('view_map', map_id=m.id) }}" class="btn btn-gold">Open Map</a>
                                         {% if current_role == 'gamemaster' %}
-                                            <form method="POST" action="{{ url_for('delete_map', map_id=m.id) }}" onsubmit="return confirm('Delete map {{ m.name }}?');" style="margin: 0;">
+                                            <form method="POST" action="{{ url_for('delete_map', map_id=m.id) }}" data-confirm="Delete map {{ m.name }}?" style="margin: 0;">
+                {{ csrf_input(request) }}
                                                 <button type="submit" class="btn btn-danger">Delete</button>
                                             </form>
                                         {% endif %}
@@ -202,6 +209,7 @@
                 <div class="box">
                     <h3>+ Add New Map to Campaign</h3>
                     <form method="POST" action="{{ url_for('create_campaign_map', campaign_id=campaign.id) }}" enctype="multipart/form-data">
+                {{ csrf_input(request) }}
                         <div class="form-group">
                             <label for="camp-map-name">Map Name</label>
                             <input type="text" id="camp-map-name" name="name" class="form-control" placeholder="e.g. Barovia Valley" required>
@@ -211,8 +219,8 @@
                             <textarea id="camp-map-desc" name="description" class="form-control" rows="2"></textarea>
                         </div>
                         <div class="form-group">
-                            <label for="camp-map-pdf">PDF File</label>
-                            <input type="file" id="camp-map-pdf" name="pdf_file" class="form-control" accept="application/pdf,.pdf" required>
+                            <label for="camp-map-pdf">Map File (PDF, JPG, PNG, WebP, or SVG)</label>
+                            <input type="file" id="camp-map-pdf" name="pdf_file" class="form-control" accept="application/pdf,image/jpeg,image/png,image/webp,image/svg+xml,.pdf,.jpg,.jpeg,.png,.webp,.svg" required>
                         </div>
                         <button type="submit" class="btn btn-gold">Create Map</button>
                     </form>
@@ -223,6 +231,7 @@
                     <h3>🔗 Attach Existing Standalone Map</h3>
                     <p class="meta" style="margin-bottom: 10px;">Attaching a standalone map adds it to this campaign and merges its active players into the campaign's unique active players list.</p>
                     <form method="POST" action="{{ url_for('attach_map', map_id=attachable_maps[0].id) }}" id="attach-form">
+                {{ csrf_input(request) }}
                         <input type="hidden" name="campaign_id" value="{{ campaign.id }}">
                         <div class="form-group">
                             <label for="standalone-select">Select Standalone Map</label>
@@ -254,11 +263,13 @@
                                 </span>
                                 {% if current_role == 'gamemaster' and member.user_id != current_user.id %}
                                     {% if member.role == 'player' %}
-                                    <form method="POST" action="{{ url_for('transfer_campaign_ownership', campaign_id=campaign.id, membership_id=member.id) }}" onsubmit="return confirm('Are you sure you want to transfer campaign ownership? This player will become the Game Master, and you will become a player and lose Game Master permissions.')">
+                                    <form method="POST" action="{{ url_for('transfer_campaign_ownership', campaign_id=campaign.id, membership_id=member.id) }}" data-confirm="Are you sure you want to transfer campaign ownership? This player will become the Game Master, and you will become a player and lose Game Master permissions.">
+                {{ csrf_input(request) }}
                                         <button type="submit" class="btn">Transfer Ownership</button>
                                     </form>
                                     {% endif %}
                                     <form method="POST" action="{{ url_for('remove_campaign_member', campaign_id=campaign.id, membership_id=member.id) }}">
+                {{ csrf_input(request) }}
                                         <button type="submit" class="btn btn-danger">Remove</button>
                                     </form>
                                 {% endif %}
@@ -270,6 +281,7 @@
                 <div class="box">
                     <h3>🪪 Your Campaign Name</h3>
                     <form method="POST" action="{{ url_for('update_campaign_player_name', campaign_id=campaign.id) }}">
+                {{ csrf_input(request) }}
                         <div class="form-group">
                             <label for="my-player-name">Display / Character Name (non-unique)</label>
                             <input type="text" id="my-player-name" name="player_name" class="form-control" value="{{ my_membership.player_name }}" required>
@@ -282,6 +294,7 @@
                 <div class="box">
                     <h3>✉️ Invite Player</h3>
                     <form method="POST" action="{{ url_for('invite_to_campaign', campaign_id=campaign.id) }}">
+                {{ csrf_input(request) }}
                         <div class="form-group">
                             <label for="invite-id">Username or Email</label>
                             <input type="text" id="invite-id" name="identifier" class="form-control" placeholder="username or player@example.com" required>
@@ -302,6 +315,7 @@
                                     <div class="meta">@{{ inv.public_username }} (Player)</div>
                                 </div>
                                 <form method="POST" action="{{ url_for('remove_campaign_member', campaign_id=campaign.id, membership_id=inv.id) }}">
+                {{ csrf_input(request) }}
                                     <button type="submit" class="btn btn-danger">Cancel</button>
                                 </form>
                             </div>
@@ -312,6 +326,15 @@
             </div>
         </div>
     </div>
-    <script type="module" src="{{ url_for('static', path='js/map-thumbnails.js') }}"></script>
+    <script nonce="{{ csp_nonce(request) }}">
+        document.querySelectorAll('form[data-confirm]').forEach(form => {
+            form.addEventListener('submit', event => {
+                if (!confirm(form.dataset.confirm)) {
+                    event.preventDefault();
+                }
+            });
+        });
+    </script>
+    <script type="module" nonce="{{ csp_nonce(request) }}" src="{{ url_for('static', path='js/map-thumbnails.js') }}"></script>
 </body>
 </html>
