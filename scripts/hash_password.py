@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Password Hash Generator for DND Map App
+Password Hash Generator for Nat20MapNotes
 Generates secure password hashes using Werkzeug for storage in .env.
 """
 import sys
@@ -10,7 +10,7 @@ from werkzeug.security import generate_password_hash
 
 def main():
     print("=" * 60)
-    print("DND Map App - Password Hash Generator")
+    print("Nat20MapNotes - Password Hash Generator")
     print("=" * 60)
 
     if len(sys.argv) == 3:

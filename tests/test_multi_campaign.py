@@ -1,8 +1,11 @@
+import asyncio
 import io
 import os
 import shutil
 import tempfile
+import time
 import unittest
+from fastapi import WebSocketDisconnect
 from unittest.mock import patch
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
@@ -22,6 +25,7 @@ from project.main.models import (
     STATUS_ACTIVE,
 )
 from project.main.services import get_active_members_for_map, get_effective_map_role
+from project.main.routes import MapPresenceManager, presence_manager
 
 
 class FastAPIMultiCampaignTestCase(unittest.TestCase):
@@ -617,6 +621,21 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
         self.assertEqual(del_res.status_code, 200)
         markers = del_res.json()["markers"]
         self.assertEqual([(m["location_id"], m["name"]) for m in markers], [(1, "Gate"), (2, "Keep")])
+        self.assertEqual(
+            [(m["location_id"], m["name"]) for m in self.client.get(f"/maps/{map_id}/markers").json()["markers"]],
+            [(1, "Gate"), (2, "Keep")],
+        )
+        with self.TestingSessionLocal() as db:
+            locations = (
+                db.query(Location)
+                .filter_by(map_id=map_id)
+                .order_by(Location.location_id.asc())
+                .all()
+            )
+            self.assertEqual(
+                [(location.location_id, location.name) for location in locations],
+                [(1, "Gate"), (2, "Keep")],
+            )
         self.logout()
 
         # A campaign-wide disable blocks pin edits across all of its maps.
@@ -732,6 +751,104 @@ class FastAPIMultiCampaignTestCase(unittest.TestCase):
 
         set_user_context.assert_called_once()
         self.assertEqual(set_user_context.call_args.args[1], user_id)
+
+    def test_websocket_heartbeat_ping_pong(self):
+        self.register("heartbeat", "heartbeat@example.com")
+        self.client.post("/maps/create", data={"name": "Heartbeat Map"}, files=[self.make_pdf_upload("heartbeat.pdf")])
+        with self.TestingSessionLocal() as db:
+            map_id = db.query(Map).filter_by(name="Heartbeat Map").one().id
+
+        with patch("project.main.routes.PRESENCE_HEARTBEAT_INTERVAL_SECONDS", 0.01):
+            with patch("project.main.routes.PRESENCE_HEARTBEAT_TIMEOUT_SECONDS", 0.05):
+                with self.client.websocket_connect(f"/ws/maps/{map_id}") as ws:
+                    presence = ws.receive_json()
+                    self.assertEqual(presence["type"], "presence")
+                    ping = ws.receive_json()
+                    while ping["type"] != "ping":
+                        self.assertEqual(ping["type"], "presence")
+                        ping = ws.receive_json()
+                    self.assertEqual(ping["type"], "ping")
+                    ws.send_json({"type": "pong", "seq": ping["seq"]})
+
+                    next_ping = ws.receive_json()
+                    self.assertEqual(next_ping["type"], "ping")
+                    self.assertGreater(next_ping["seq"], ping["seq"])
+
+    def test_websocket_heartbeat_timeout_removes_presence(self):
+        self.register("timeout", "timeout@example.com")
+        self.client.post("/maps/create", data={"name": "Timeout Map"}, files=[self.make_pdf_upload("timeout.pdf")])
+        with self.TestingSessionLocal() as db:
+            map_id = db.query(Map).filter_by(name="Timeout Map").one().id
+
+        with patch("project.main.routes.PRESENCE_HEARTBEAT_INTERVAL_SECONDS", 0.01):
+            with patch("project.main.routes.PRESENCE_HEARTBEAT_TIMEOUT_SECONDS", 0.01):
+                with self.client.websocket_connect(f"/ws/maps/{map_id}") as ws:
+                    ws.receive_json()
+                    ping = ws.receive_json()
+                    while ping["type"] != "ping":
+                        self.assertEqual(ping["type"], "presence")
+                        ping = ws.receive_json()
+                    self.assertEqual(ping["type"], "ping")
+                    with self.assertRaises(WebSocketDisconnect) as exc:
+                        ws.receive_json()
+                    self.assertEqual(exc.exception.code, 1001)
+
+        for _ in range(100):
+            if map_id not in presence_manager.active:
+                break
+            time.sleep(0.01)
+        self.assertNotIn(map_id, presence_manager.active)
+
+    def test_websocket_duplicate_connections_and_final_disconnect(self):
+        self.register("tabs", "tabs@example.com")
+        self.client.post("/maps/create", data={"name": "Tabs Map"}, files=[self.make_pdf_upload("tabs.pdf")])
+        with self.TestingSessionLocal() as db:
+            map_id = db.query(Map).filter_by(name="Tabs Map").one().id
+
+        with self.client.websocket_connect(f"/ws/maps/{map_id}") as first_ws:
+            first_presence = first_ws.receive_json()
+            self.assertEqual(len(first_presence["users"]), 1)
+            with self.client.websocket_connect(f"/ws/maps/{map_id}") as second_ws:
+                second_presence = second_ws.receive_json()
+                self.assertEqual(len(second_presence["users"]), 1)
+
+                first_ws.close()
+                remaining_presence = second_ws.receive_json()
+                self.assertEqual(len(remaining_presence["users"]), 1)
+                second_ws.close()
+
+        for _ in range(100):
+            if map_id not in presence_manager.active:
+                break
+            time.sleep(0.01)
+        self.assertNotIn(map_id, presence_manager.active)
+
+    def test_presence_broadcast_removes_failed_connection_and_updates_survivors(self):
+        class FakeWebSocket:
+            def __init__(self, fail=False):
+                self.fail = fail
+                self.sent = []
+
+            async def send_json(self, payload):
+                if self.fail:
+                    raise RuntimeError("connection failed")
+                self.sent.append(payload)
+
+        manager = MapPresenceManager()
+        map_id = 42
+        survivor = FakeWebSocket()
+        failed = FakeWebSocket(fail=True)
+        manager.active[map_id] = {
+            survivor: {"user_id": 1, "player_name": "Survivor", "role": ROLE_GAMEMASTER},
+            failed: {"user_id": 2, "player_name": "Failed", "role": ROLE_PLAYER},
+        }
+
+        asyncio.run(manager.broadcast(map_id))
+
+        self.assertNotIn(failed, manager.active[map_id])
+        self.assertEqual(len(survivor.sent), 2)
+        self.assertEqual(len(survivor.sent[-1]["users"]), 1)
+        self.assertEqual(survivor.sent[-1]["users"][0]["player_name"], "Survivor")
 
 
 if __name__ == "__main__":

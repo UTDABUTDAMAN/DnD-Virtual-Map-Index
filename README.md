@@ -1,4 +1,4 @@
-# DND Map App
+# Nat20MapNotes
 
 Way to present and store information for any map (places of interest, NPCs, story threads, etc.) using interactive PDF rendering, PostgreSQL persistence, and role-based access control.
 

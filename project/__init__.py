@@ -17,7 +17,7 @@ def create_app(
     max_upload_bytes: int | None = None,
 ) -> FastAPI:
     app = FastAPI(
-        title="DND Map App",
+        title="Nat20MapNotes",
         description="Multi-campaign interactive PDF map manager with JWT Cookie & OAuth2 authentication.",
     )
 

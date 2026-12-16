@@ -1,3 +1,5 @@
+import asyncio
+import json
 import os
 import math
 from types import SimpleNamespace
@@ -1031,6 +1033,14 @@ class SaveMarkersRequest(BaseModel):
     markers: list[MarkerPayload]
 
 
+PRESENCE_HEARTBEAT_INTERVAL_SECONDS = 30
+PRESENCE_HEARTBEAT_TIMEOUT_SECONDS = 5
+
+
+class PresenceHeartbeatTimeout(Exception):
+    pass
+
+
 class MapPresenceManager:
     """In-memory WebSocket presence registry per map_id."""
 
@@ -1061,18 +1071,61 @@ class MapPresenceManager:
         conns = self.active.get(map_id)
         if not conns:
             return
-        payload = {"type": "presence", "users": self.get_online_users(map_id)}
-        dead = []
-        for ws in list(conns.keys()):
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            conns.pop(ws, None)
+        while conns:
+            payload = {"type": "presence", "users": self.get_online_users(map_id)}
+            dead = []
+            for ws in list(conns.keys()):
+                try:
+                    await ws.send_json(payload)
+                except Exception:
+                    dead.append(ws)
+            if not dead:
+                break
+            for ws in dead:
+                conns.pop(ws, None)
+        if not conns:
+            self.active.pop(map_id, None)
 
 
 presence_manager = MapPresenceManager()
+
+
+async def _run_presence_heartbeat(
+    websocket: WebSocket,
+    heartbeat_state: dict,
+) -> None:
+    sequence = 0
+    while True:
+        await asyncio.sleep(PRESENCE_HEARTBEAT_INTERVAL_SECONDS)
+        sequence += 1
+        heartbeat_state["sequence"] = sequence
+        heartbeat_state["pong"].clear()
+        await websocket.send_json({"type": "ping", "seq": sequence})
+        try:
+            await asyncio.wait_for(
+                heartbeat_state["pong"].wait(),
+                timeout=PRESENCE_HEARTBEAT_TIMEOUT_SECONDS,
+            )
+        except TimeoutError as exc:
+            raise PresenceHeartbeatTimeout from exc
+
+
+async def _receive_presence_messages(
+    websocket: WebSocket,
+    heartbeat_state: dict,
+) -> None:
+    while True:
+        text = await websocket.receive_text()
+        try:
+            message = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if (
+            isinstance(message, dict)
+            and message.get("type") == "pong"
+            and message.get("seq") == heartbeat_state["sequence"]
+        ):
+            heartbeat_state["pong"].set()
 
 
 @router.websocket("/ws/maps/{map_id}")
@@ -1111,10 +1164,34 @@ async def map_presence_ws(
         "role": role,
     }
     await presence_manager.connect(map_id, websocket, user_info)
+    heartbeat_state = {
+        "sequence": 0,
+        "pong": asyncio.Event(),
+    }
+    receive_task = asyncio.create_task(
+        _receive_presence_messages(websocket, heartbeat_state)
+    )
+    heartbeat_task = asyncio.create_task(
+        _run_presence_heartbeat(websocket, heartbeat_state)
+    )
     try:
-        while True:
-            await websocket.receive_text()
-    except WebSocketDisconnect:
+        done, _ = await asyncio.wait(
+            (receive_task, heartbeat_task),
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        await next(iter(done))
+    except PresenceHeartbeatTimeout:
+        try:
+            await websocket.close(code=1001)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        for task in (receive_task, heartbeat_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(receive_task, heartbeat_task, return_exceptions=True)
         await presence_manager.disconnect(map_id, websocket)
 
 
@@ -1176,8 +1253,12 @@ def _serialize_markers(db: Session, map_id: int) -> list[dict]:
             "location_id": loc.location_id,
             "name": loc.name,
             "description": loc.description or "",
-            "x_pct": loc.x_pct,
-            "y_pct": loc.y_pct,
+            "x_pct": loc.x_pct if loc.x_pct is not None else (
+                loc.x * 100 if loc.x is not None else None
+            ),
+            "y_pct": loc.y_pct if loc.y_pct is not None else (
+                loc.y * 100 if loc.y is not None else None
+            ),
         }
         for loc in locs
     ]

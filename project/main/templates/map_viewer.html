@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{ map_obj.name }} - DND Map App</title>
+    <title>{{ map_obj.name }} - Nat20MapNotes</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.3.136/pdf_viewer.min.css">
     <style>
         :root {
@@ -113,9 +113,6 @@
         .map-marker:hover, .map-marker.selected { background: #42b983; color: #101713; }
         .hide-halos .map-marker:not(:hover):not(.selected) { box-shadow: none; }
         .map-unavailable { margin: auto; color: var(--text-secondary); text-align: center; line-height: 1.6; }
-        .marker-editor { border-bottom: 1px solid var(--border-color); padding: 14px 18px; }
-        .marker-row { display: grid; grid-template-columns: 1fr 72px 32px; align-items: center; gap: 8px; margin-top: 8px; }
-        .marker-row .form-control { padding: 6px 8px; }
         .info-panel {
             width: var(--panel-width);
             background: var(--surface-dark);
@@ -143,6 +140,14 @@
         }
         .tab-btn.active { color: var(--accent-gold); border-bottom-color: var(--accent-gold); background: rgba(229, 169, 60, 0.06); }
         .panel-body { padding: 18px; overflow-y: auto; flex: 1; }
+        .marker-navigator { border-bottom: 1px solid var(--border-color); padding-bottom: 14px; margin-bottom: 14px; }
+        .marker-navigator-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; color: var(--accent-gold); font-weight: 600; }
+        .marker-navigator-list { display: grid; gap: 6px; }
+        .marker-navigator-item { width: 100%; display: grid; grid-template-columns: 34px 1fr auto; align-items: center; gap: 8px; text-align: left; padding: 8px; background: rgba(255,255,255,0.02); border: 1px solid var(--border-color); border-radius: 6px; color: var(--text-primary); cursor: pointer; }
+        .marker-navigator-item:hover, .marker-navigator-item.selected { border-color: var(--accent-gold); background: rgba(229,169,60,0.08); }
+        .marker-navigator-id { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; background: var(--accent-gold); color: #101713; font-weight: 700; }
+        .marker-navigator-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .marker-navigator-position { color: var(--text-secondary); font-size: 0.7rem; white-space: nowrap; }
         .placeholder-state { text-align: center; color: var(--text-secondary); margin-top: 50px; font-size: 0.92rem; line-height: 1.6; }
         .placeholder-icon { font-size: 2.2rem; margin-bottom: 10px; display: block; }
         .location-card { background: var(--surface-card); border: 1px solid var(--border-color); border-radius: 8px; padding: 16px; margin-bottom: 14px; }
@@ -291,20 +296,13 @@
             </div>
 
             <div class="panel-body" id="tab-location">
-                {% if current_role == 'gamemaster' %}
-                    <section class="marker-editor" id="marker-editor">
-                        <div style="font-weight: 600; color: var(--accent-gold); margin-bottom: 8px;">Map Markers</div>
-                        <p class="meta" id="marker-instructions">
-                            {% if map_ready %}Add markers on the PDF and save your changes.{% else %}Click Add Marker, then click the PDF to place each marker. Save at least one marker to make the map available to players.{% endif %}
-                        </p>
-                        <div style="display:flex; gap:8px; margin-top:10px;">
-                            <button type="button" class="btn" id="add-marker-btn">Add Marker</button>
-                            <button type="button" class="btn btn-gold" id="save-markers-btn">Save Markers</button>
-                        </div>
-                        <div id="marker-status" class="meta" role="status" style="margin-top:8px;"></div>
-                        <div id="marker-list"></div>
-                    </section>
-                {% endif %}
+                <section class="marker-navigator" id="marker-navigator">
+                    <div class="marker-navigator-header">
+                        <span>Map Markers</span>
+                        <span class="meta" id="marker-navigator-count">0</span>
+                    </div>
+                    <div class="marker-navigator-list" id="marker-navigator-list"></div>
+                </section>
                 <div id="panel-content">
                     <div class="placeholder-state">
                         <span class="placeholder-icon">🗺️</span>
@@ -448,15 +446,12 @@
         const mapId = {{ map_obj.id }};
         const pdfUrl = "{{ url_for('get_map_pdf', map_id=map_obj.id) }}";
         const isGamemaster = {{ 'true' if current_role == 'gamemaster' else 'false' }};
-        let mapReady = {{ 'true' if map_ready else 'false' }};
         let markers = {{ markers|tojson }};
 
         let pdfDoc = null;
         let pdfPage = null;
         let currentScale = 1.4;
         let isRendering = false;
-        let placementMode = isGamemaster && !mapReady;
-        let nextMarkerId = Math.max(0, ...markers.map(marker => marker.marker_id)) + 1;
 
         const viewportContainer = document.getElementById('map-viewport');
         const pdfContainer = document.getElementById('pdf-container');
@@ -513,17 +508,19 @@
                 button.className = 'map-marker';
                 button.textContent = marker.marker_id;
                 button.title = `Marker ${marker.marker_id}`;
+                button.setAttribute('aria-label', `Marker ${marker.marker_id}`);
+                button.setAttribute('aria-pressed', 'false');
                 button.style.left = `${marker.x * 100}%`;
                 button.style.top = `${marker.y * 100}%`;
                 button.addEventListener('click', event => {
                     event.stopPropagation();
-                    if (marker.record_id == null || marker.dirty) {
-                        document.getElementById('marker-status').textContent = 'Save this marker before opening its location.';
-                        return;
-                    }
+                    if (marker.record_id == null || marker.dirty) return;
                     markerLayer.querySelectorAll('.selected').forEach(el => el.classList.remove('selected'));
+                    markerLayer.querySelectorAll('[aria-pressed="true"]').forEach(el => el.setAttribute('aria-pressed', 'false'));
                     button.classList.add('selected');
+                    button.setAttribute('aria-pressed', 'true');
                     window.switchTab('location');
+                    if (window.selectMapMarker) window.selectMapMarker(String(marker.marker_id));
                     displayLocationDetails(marker.marker_id);
                 });
                 markerLayer.append(button);
@@ -582,98 +579,6 @@
             }
         };
 
-        function renderMarkerEditor() {
-            const list = document.getElementById('marker-list');
-            if (!list) return;
-            list.replaceChildren();
-            markers.forEach((marker, index) => {
-                const row = document.createElement('div');
-                row.className = 'marker-row';
-                const label = document.createElement('span');
-                label.className = 'meta';
-                label.textContent = `Marker at ${Math.round(marker.x * 100)}%, ${Math.round(marker.y * 100)}%`;
-                const idInput = document.createElement('input');
-                idInput.type = 'number';
-                idInput.min = '1';
-                idInput.step = '1';
-                idInput.className = 'form-control';
-                idInput.setAttribute('aria-label', 'Marker ID');
-                idInput.value = marker.marker_id;
-                idInput.addEventListener('input', () => {
-                    const value = Number(idInput.value);
-                    marker.marker_id = Number.isInteger(value) && value > 0 ? value : null;
-                    marker.dirty = true;
-                    renderMarkers();
-                });
-                const removeButton = document.createElement('button');
-                removeButton.type = 'button';
-                removeButton.className = 'btn';
-                removeButton.textContent = '×';
-                removeButton.title = `Remove marker ${marker.marker_id}`;
-                removeButton.addEventListener('click', () => {
-                    markers.splice(index, 1);
-                    renderMarkerEditor();
-                    renderMarkers();
-                });
-                row.append(label, idInput, removeButton);
-                list.append(row);
-            });
-        }
-
-        const addMarkerButton = document.getElementById('add-marker-btn');
-        if (addMarkerButton) {
-            addMarkerButton.addEventListener('click', () => {
-                placementMode = true;
-                document.getElementById('marker-status').textContent = 'Click the PDF where the marker should go.';
-            });
-            renderMarkerEditor();
-        }
-
-        pdfContainer.addEventListener('click', event => {
-            if (!isGamemaster || !placementMode || event.target.closest('.map-marker')) return;
-            const bounds = canvas.getBoundingClientRect();
-            const x = (event.clientX - bounds.left) / bounds.width;
-            const y = (event.clientY - bounds.top) / bounds.height;
-            if (x < 0 || x > 1 || y < 0 || y > 1) return;
-            markers.push({ record_id: null, marker_id: nextMarkerId++, x, y });
-            nextMarkerId = Math.max(0, ...markers.map(marker => marker.marker_id || 0)) + 1;
-            placementMode = false;
-            document.getElementById('marker-status').textContent = 'Marker added. Save to publish the map.';
-            renderMarkerEditor();
-            renderMarkers();
-        });
-
-        const saveMarkersButton = document.getElementById('save-markers-btn');
-        if (saveMarkersButton) {
-            saveMarkersButton.addEventListener('click', async () => {
-                const status = document.getElementById('marker-status');
-                const markerIds = markers.map(marker => marker.marker_id);
-                if (markerIds.some(id => !Number.isInteger(id) || id < 1) || new Set(markerIds).size !== markerIds.length) {
-                    status.textContent = 'Marker IDs must be positive, unique integers.';
-                    return;
-                }
-                status.textContent = 'Saving markers...';
-                try {
-                    const response = await fetch(`/maps/${mapId}/markers`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(markers)
-                    });
-                    const result = await response.json();
-                    if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
-                    markers = result.markers;
-                    mapReady = result.markers_configured;
-                    nextMarkerId = Math.max(0, ...markers.map(marker => marker.marker_id)) + 1;
-                    status.textContent = 'Markers saved.';
-                    document.getElementById('marker-instructions').textContent = 'Add markers on the PDF and save your changes.';
-                    renderMarkerEditor();
-                    renderMarkers();
-                } catch (err) {
-                    status.textContent = err.message;
-                }
-            });
-        }
-
         document.getElementById('zoom-in-btn').addEventListener('click', () => {
             currentScale = Math.min(currentScale + 0.25, 3.5);
             renderPage(currentScale);
@@ -703,6 +608,56 @@
         let addPinMode = false;
         let selectedPinLocationId = null;
 
+        const markerNavigatorList = document.getElementById('marker-navigator-list');
+        const markerNavigatorCount = document.getElementById('marker-navigator-count');
+
+        function renderMarkerNavigator() {
+            if (!markerNavigatorList) return;
+            markerNavigatorList.replaceChildren();
+            const placedMarkers = markersData
+                .filter(marker => marker.x_pct != null && marker.y_pct != null)
+                .sort((a, b) => a.location_id - b.location_id);
+
+            markerNavigatorCount.textContent = `${placedMarkers.length}`;
+
+            if (placedMarkers.length === 0) {
+                markerNavigatorList.innerHTML = '<p class="meta">No placed markers yet.</p>';
+                return;
+            }
+
+            placedMarkers.forEach(marker => {
+                const item = document.createElement('button');
+                item.type = 'button';
+                const isSelected = selectedPinLocationId === marker.location_id;
+                item.className = 'marker-navigator-item' + (isSelected ? ' selected' : '');
+                item.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+                item.innerHTML = `
+                    <span class="marker-navigator-id">${marker.location_id}</span>
+                    <span class="marker-navigator-name">${escapeHtml(marker.name || `Location ${marker.location_id}`)}</span>
+                    <span class="marker-navigator-position">${Number(marker.x_pct).toFixed(1)}%, ${Number(marker.y_pct).toFixed(1)}%</span>
+                `;
+                item.addEventListener('click', () => {
+                    selectedPinLocationId = marker.location_id;
+                    renderPins();
+                    window.switchTab('location');
+                    displaySelectedMarkerDetails(marker.location_id);
+                });
+                markerNavigatorList.appendChild(item);
+            });
+        }
+
+        function escapeHtml(value) {
+            const element = document.createElement('div');
+            element.textContent = value;
+            return element.innerHTML;
+        }
+
+        window.selectMapMarker = function(locationId) {
+            const numericId = Number(locationId);
+            selectedPinLocationId = Number.isInteger(numericId) ? numericId : null;
+            renderPins();
+        };
+
         function clearLocationCardPlaceholder() {
             selectedPinLocationId = null;
             renderPins();
@@ -715,23 +670,83 @@
             `;
         }
 
+        function displaySelectedMarkerDetails(locationId) {
+            const selectedMarker = markersData.find(
+                marker => marker.location_id === locationId
+            );
+
+            if (selectedMarker && selectedMarker.id == null) {
+                displayUnsavedPinDetails(locationId);
+                return;
+            }
+
+            displayLocationDetails(String(locationId));
+        }
+
+        function displayUnsavedPinDetails(locationId) {
+            panelContent.innerHTML = `
+                <div class="location-card">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                        <span class="badge" style="background: rgba(229, 169, 60, 0.15); color: var(--accent-gold); border-color: rgba(229, 169, 60, 0.3);">
+                            Unsaved Marker
+                        </span>
+                        ${canEditPins ? `
+                            <button type="button" class="btn logout-btn"
+                                style="padding: 3px 8px; font-size: 0.75rem;"
+                                id="delete-unsaved-marker-btn">
+                                Delete
+                            </button>
+                        ` : ''}
+                    </div>
+                    <div class="location-title">
+                        <span>📍</span>
+                        <span>Location ${locationId}</span>
+                    </div>
+                    <p class="meta">
+                        This marker is not saved yet. Choose Save Markers to persist it.
+                    </p>
+                </div>
+            `;
+
+            const deleteButton = document.getElementById('delete-unsaved-marker-btn');
+            deleteButton?.addEventListener('click', () => {
+                window.deleteSelectedMarker(locationId);
+            });
+        }
+
         function renderPins() {
+            renderMarkerNavigator();
             if (!pinLayer) return;
             pinLayer.innerHTML = '';
             markersData.forEach(m => {
                 if (m.x_pct == null || m.y_pct == null) return;
                 const pin = document.createElement('div');
-                pin.className = 'map-pin' + (selectedPinLocationId === m.location_id ? ' selected' : '');
+                const isSelected = selectedPinLocationId === m.location_id;
+                pin.className = 'map-pin' + (isSelected ? ' selected' : '');
+                pin.setAttribute('role', 'button');
+                pin.setAttribute('tabindex', '0');
+                pin.setAttribute('aria-label', `Marker ${m.location_id}: ${m.name || `Location ${m.location_id}`}`);
+                pin.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
                 pin.style.left = `${m.x_pct}%`;
                 pin.style.top = `${m.y_pct}%`;
                 pin.textContent = m.location_id;
                 pin.title = m.name ? `${m.location_id}: ${m.name}` : `Location ${m.location_id}`;
+                pin.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        pin.click();
+                    }
+                });
                 pin.addEventListener('click', (e) => {
                     e.stopPropagation();
                     selectedPinLocationId = m.location_id;
                     renderPins();
+                    const selectedPin = Array.from(pinLayer.children).find(
+                        element => element.textContent === String(m.location_id)
+                    );
+                    selectedPin?.focus();
                     window.switchTab('location');
-                    displayLocationDetails(String(m.location_id));
+                    displaySelectedMarkerDetails(m.location_id);
                 });
                 pinLayer.appendChild(pin);
             });
@@ -765,6 +780,8 @@
                 document.body.classList.remove('add-pin-active');
                 if (addPinBtn) addPinBtn.textContent = '+ Add Pin';
                 renderPins();
+                window.switchTab('location');
+                displayUnsavedPinDetails(nextId);
             });
         }
 
@@ -791,7 +808,26 @@
 
         window.deleteSelectedMarker = async function(locationId) {
             if (!canEditPins) return;
+
+            const selectedMarker = markersData.find(
+                marker => marker.location_id === locationId
+            );
+
             if (!confirm(`Are you sure you want to delete marker #${locationId}?`)) return;
+
+            if (selectedMarker && selectedMarker.id == null) {
+                markersData = markersData
+                    .filter(marker => marker.location_id !== locationId)
+                    .sort((a, b) => a.location_id - b.location_id);
+
+                markersData.forEach((marker, index) => {
+                    marker.location_id = index + 1;
+                });
+
+                clearLocationCardPlaceholder();
+                return;
+            }
+
             try {
                 const res = await fetch(`/maps/${mapId}/locations/${locationId}`, { method: 'DELETE' });
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -804,9 +840,16 @@
         };
 
         document.addEventListener('keydown', (e) => {
-            if (e.key !== 'Delete' || selectedPinLocationId === null || !canEditPins) return;
-            const tag = (document.activeElement && document.activeElement.tagName) || '';
-            if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+            if (e.key !== 'Delete' || e.repeat) return;
+            if (selectedPinLocationId === null || !canEditPins) return;
+
+            const activeElement = document.activeElement;
+            if (
+                activeElement?.isContentEditable ||
+                ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeElement?.tagName)
+            ) return;
+
+            e.preventDefault();
             window.deleteSelectedMarker(selectedPinLocationId);
         });
 
@@ -814,33 +857,17 @@
     </script>
     {% endif %}
 
-    <script>
-        (function connectPresence() {
-            const listEl = document.getElementById('online-users-list');
-            if (!listEl) return;
+    <script type="module">
+        import { createMapPresenceClient } from "{{ url_for('static', path='js/map-presence.mjs') }}";
+
+        const listEl = document.getElementById('online-users-list');
+        if (listEl) {
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-            const ws = new WebSocket(`${proto}//${location.host}/ws/maps/{{ map_obj.id }}`);
-            ws.onmessage = (event) => {
-                try {
-                    const data = JSON.parse(event.data);
-                    if (data.type !== 'presence') return;
-                    if (!data.users || data.users.length === 0) {
-                        listEl.textContent = 'Just you';
-                        return;
-                    }
-                    listEl.innerHTML = '';
-                    data.users.forEach(u => {
-                        const pill = document.createElement('span');
-                        pill.className = `online-pill ${u.role === 'gamemaster' ? 'gm-pill' : 'player-pill'}`;
-                        pill.textContent = `${u.player_name} (${u.role === 'gamemaster' ? 'GM' : 'Player'})`;
-                        listEl.appendChild(pill);
-                    });
-                } catch (_) {}
-            };
-            ws.onclose = () => {
-                listEl.textContent = 'Offline';
-            };
-        })();
+            createMapPresenceClient({
+                url: `${proto}//${location.host}/ws/maps/{{ map_obj.id }}`,
+                listEl,
+            });
+        }
     </script>
 </body>
 </html>
